@@ -42,7 +42,7 @@ async function refreshCases(){cases=await api('/cases');if(selected&&!cases.some
 function navButton(n,mobile=false){const b=btn('',()=>go(n[0]),mobile?'':'nav-item');add(b,h('span',n[1],'nav-icon'),h('span',L(n[2],n[3])));if(screen===n[0])b.classList.add('active');b.setAttribute('aria-current',screen===n[0]?'page':'false');return b}
 function navigation(){const n=$('navigation');n.replaceChildren();n.append(h('div',L('Workspace','Sehemu ya kazi'),'nav-group'));n.append(navButton(nav[0]));if(!readonly())n.append(add(btn('',newCase,'nav-item'),h('span','⊕','nav-icon'),h('span',L('New Case','Kesi mpya'))));for(const item of [nav[2],nav[3],nav[4],nav[5],nav[6],nav[7],nav[1]])n.append(navButton(item));n.append(h('div',L('System','Mfumo'),'nav-group'));n.append(navButton(nav[8]));if(auth.role==='admin')n.append(navButton(nav[9]));$('bottomNav').replaceChildren(...[nav[0],nav[1],nav[2],nav[6]].map(x=>navButton(x,true)));$('breadcrumb').textContent=screen==='dashboard'?'INTELLIGENCE WORKSPACE':titleFor(screen);$('logout').textContent=L('Log out','Ondoka');$('language').textContent=lang==='sw'?'SW / EN':'EN / SW';document.documentElement.lang=lang}
 function go(v){stopRecording();if('speechSynthesis' in window)speechSynthesis.cancel();screen=v;$('sidebar').classList.remove('open');render();window.scrollTo(0,0)}
-async function render(){if(!auth)return;if(stream)stopRecording();const version=++renderVersion;navigation();$('view').replaceChildren(empty(L('Loading…','Inapakia…')));try{const content=await views[screen]();if(version===renderVersion&&auth)$('view').replaceChildren(...(Array.isArray(content)?content:[content]).filter(Boolean))}catch(e){if(version===renderVersion&&auth)$('view').replaceChildren(notice(e.message))}}
+async function render(){if(!auth)return;if(stream||liveSession)stopRecording();const version=++renderVersion;navigation();$('view').replaceChildren(empty(L('Loading…','Inapakia…')));try{const content=await views[screen]();if(version===renderVersion&&auth)$('view').replaceChildren(...(Array.isArray(content)?content:[content]).filter(Boolean))}catch(e){if(version===renderVersion&&auth)$('view').replaceChildren(notice(e.message))}}
 async function newCase(){modal(L('New investigation','Uchunguzi mpya'),form([field('title',L('Case title','Jina la kesi'),'text',{required:true,max:150}),field('description',L('Description','Maelezo'),'textarea',{max:2500})],L('Create case','Unda kesi'),async data=>{const c=await api('/cases','POST',data);await refreshCases();selected=c.id;activeResult=null;closeModal();go('cases');toast(L('Case created','Kesi imeundwa'))}))}
 function changeCase(c){selected=c.id;activeResult=null;activeInterview=null;go('cases')}
 const premiumTools=[
@@ -137,7 +137,9 @@ function stopMeter(){
  if(recordingTimer!==null)clearTimeout(recordingTimer);recordingTimer=null;
  if(audioMeterContext){audioMeterContext.close().catch(()=>{});audioMeterContext=null}
 }
+let liveSession=null;
 function stopRecording(){
+ if(liveSession)liveSession.abort();
  recordingEpoch++;stopMeter();
  if(recorder&&recorder.state!=='inactive'){recorder.ondataavailable=null;recorder.onstop=null;recorder.stop()}
  if(stream)stream.getTracks().forEach(x=>x.stop());recorder=null;stream=null;recorded=null
@@ -153,6 +155,7 @@ function recorderPanel(cid,c,interviewId=null){
  const stopBtn=btn(L('Stop','Simamisha'),()=>{if(recorder&&recorder.state==='recording')recorder.stop()});stopBtn.disabled=true;
  async function saveClip(transcribeNow=false){
   if(!recorded)return;
+  if(liveSession)throw Error(L('Wait for live transcription to finish before saving the clip.','Subiri maandishi live yakamilike kabla ya kuhifadhi rekodi.'));
   if(transcribeNow&&!confirm(L('Save this recording and send it to the external AI transcription provider?','Hifadhi rekodi na itume kwa AI ya nje kwa maandishi?')))return;
   const fd=new FormData();fd.append('file',recorded);
   const r=await api('/cases/'+cid+'/evidence'+(interviewId?'?interview_id='+encodeURIComponent(interviewId)+'&recording_role='+encodeURIComponent(recordingRole.querySelector('select').value):''),'POST',fd);
@@ -167,6 +170,7 @@ function recorderPanel(cid,c,interviewId=null){
  const transcribeBtn=interviewId&&c.external_ai?btn(L('Save & transcribe clip','Hifadhi na andika kipande'),()=>saveClip(true)):null;if(transcribeBtn)transcribeBtn.disabled=true;
  async function begin(video){
   if(recorder&&recorder.state==='recording')throw Error(L('Already recording','Rekodi inaendelea'));
+  if(liveSession)throw Error(L('Stop live transcription before starting a new recording. Start recording first to share its microphone.','Simamisha maandishi ya moja kwa moja kabla ya rekodi mpya. Anza rekodi kwanza ili kushiriki maikrofoni.'));
   if(!navigator.mediaDevices||!window.MediaRecorder)throw Error(L('Recording unavailable. Use file upload instead.','Rekodi haipatikani. Pakia faili badala yake.'));
   if(!confirm(L('Confirm permission from everyone being recorded.','Thibitisha ridhaa ya kila anayerekodiwa.')))return;
   const epoch=++recordingEpoch,viewVersion=renderVersion;
@@ -180,6 +184,7 @@ function recorderPanel(cid,c,interviewId=null){
    recorder.onstop=()=>{
     const ext=mime.includes('mp4')?(video?'mp4':'m4a'):mime.includes('ogg')?'ogg':'webm';
     recorded=new File(parts,'recording-'+Date.now()+'.'+ext,{type:mime});
+    if(liveSession?.shared)liveSession.finish();
     stream?.getTracks().forEach(x=>x.stop());stream=null;stopMeter();preview.srcObject=null;preview.hidden=true;
     live.textContent=L('Audio level: stopped','Kiwango cha sauti: kimesimama');
     info.textContent=recorded.size<=20*1024*1024?L('Recording ready to save.','Rekodi iko tayari kuhifadhiwa.'):L('Recording exceeds 20 MB; record a shorter clip.','Rekodi imezidi MB 20; rekodi kipande kifupi.');
@@ -222,6 +227,98 @@ function recordingActions(cid,e,c,onTranscript){
   btn(L('Saved observations','Vipimo vilivyohifadhiwa'),async()=>{const rr=await api(path+'/observations');modal(e.filename,box('stack',rr.length?rr.map(x=>box('module',muted(x.created_at),x.kind==='audio'?audioReport(x.result):x.kind==='video'?visualReport(x.result):p(x.result.text,'result-text'))):empty(L('No analysis saved','Hakuna uchambuzi uliohifadhiwa'))))}),
   c.external_ai?writeBtn(L('Speaker transcript','Maandishi kwa wazungumzaji'),async()=>{if(!confirm(L('Send this recording to the configured external AI provider?','Tuma rekodi kwa mtoa huduma wa AI ya nje?')))return;const r=await api(path+'/diarize','POST',{language:lang});modal(L('Review machine transcript','Hakiki maandishi ya mashine'),box('stack',notice(r.notice),r.segments.length?r.segments.map(z=>box('module',muted(z.speaker+' · '+z.start.toFixed(1)+'–'+z.end.toFixed(1)+'s'),p(z.text),onTranscript?btn(L('Use as answer draft','Tumia kama jibu la awali'),()=>{onTranscript(z.text,z.speaker);closeModal()}):null)):p(r.text,'result-text')))}):null].filter(Boolean)
 }
+function liveTranscriptionPanel(cid,i,c,answerForm){
+ if(readonly())return null;
+ if(!c.media||!c.external_ai)return panel(L('Live Streaming Transcription','Maandishi ya moja kwa moja'),notice(L('Record both media and external AI consent to enable streaming.','Hifadhi ridhaa za kurekodi na AI ya nje ili kuruhusu streaming.')));
+ const status=muted(L('Not connected','Haijaunganishwa'));
+ const drafts=box('stack live-transcript-feed');
+ const language=field('live_language',L('Expected language','Lugha inayotarajiwa'),'select',{options:[['both','Kiswahili + English'],['sw','Kiswahili'],['en','English']],value:'both'});
+ const start=btn(L('Start live transcription','Anza maandishi live'),async()=>begin(),'primary');
+ const commit=btn(L('End answer segment','Maliza kipande cha jibu'),()=>{if(liveSession?.socket?.readyState===WebSocket.OPEN)liveSession.socket.send(JSON.stringify({type:'commit'}))});
+ const stop=btn(L('Stop & finalize','Simamisha na kamilisha'),()=>liveSession?.finish(),'outline');commit.disabled=true;stop.disabled=true;
+ const items=new Map();let sequence=0;
+ const display=()=>{const ordered=[...items.values()].sort((a,b)=>(a.order??100000+a.arrival)-(b.order??100000+b.arrival));drafts.replaceChildren(...ordered.map(seg=>box('module',box('row',tag(seg.final?L('Ready for review','Inahitaji uhakiki'):seg.failed?L('Failed','Imeshindwa'):L('Live draft','Rasimu live'),seg.final?'ok':'warn'),muted(seg.order!==undefined?'#'+(seg.order+1):'')),p(seg.text||L('Waiting for speech…','Inasubiri maneno…'),'result-text'),seg.final&&seg.text&&answerForm?btn(L('Use as answer draft','Tumia kama rasimu ya jibu'),()=>{const input=answerForm.querySelector('textarea[name="answer"]');if(input){input.value=seg.text.slice(0,5000);input.focus()}}):null)));};
+ async function begin(){
+  if(liveSession)throw Error(L('Live transcription is already active.','Maandishi live yanaendelea.'));
+  if(!navigator.mediaDevices||!window.AudioContext||!window.AudioWorkletNode||!window.WebSocket)throw Error(L('Audio streaming is unavailable in this browser.','Streaming ya sauti haipatikani kwenye browser hii.'));
+  if(!confirm(L('Confirm every participant permits sending microphone audio to the external transcription provider. Drafts remain unverified.','Thibitisha washiriki wote wameruhusu sauti ya maikrofoni kutumwa kwa AI ya nje. Maandishi ni rasimu.')))return;
+  const shared=!!(stream&&stream.getAudioTracks().some(t=>t.readyState==='live'));
+  const session={shared,socket:null,mic:null,context:null,node:null,source:null,timer:null,closed:false,stopping:false};
+  liveSession=session;items.clear();sequence=0;display();start.disabled=true;status.textContent=L('Connecting…','Inaunganisha…');
+  function cleanup(message){
+   if(session.closed)return;
+   session.closed=true;clearTimeout(session.timer);
+   if(session.node){session.node.port.onmessage=null;try{session.node.disconnect()}catch(_){}}
+   if(session.source)try{session.source.disconnect()}catch(_){}
+   if(session.context)session.context.close().catch(()=>{});
+   if(session.mic&&!session.shared)session.mic.getTracks().forEach(t=>t.stop());
+   if(session.socket&&session.socket.readyState<2)session.socket.close();
+   if(liveSession===session)liveSession=null;
+   start.disabled=false;commit.disabled=true;stop.disabled=true;status.textContent=message;
+  }
+  session.abort=()=>cleanup(L('Stopped; review any draft text.','Imesimama; hakiki rasimu iliyobaki.'));
+  function sendStop(){
+   if(session.closed||session.stopSent)return;session.stopSent=true;clearTimeout(session.timer);
+   if(session.socket?.readyState===WebSocket.OPEN){session.socket.send(JSON.stringify({type:'stop'}));status.textContent=L('Finishing transcription…','Inakamilisha maandishi…');session.timer=setTimeout(()=>cleanup(L('Final response timed out; review drafts.','Muda wa majibu ya mwisho umeisha; hakiki rasimu.')),20000)}
+   else cleanup(L('Disconnected','Muunganisho umekatika'));
+  }
+  session.finish=()=>{
+   if(session.closed||session.stopping)return;
+   session.stopping=true;clearTimeout(session.timer);commit.disabled=true;stop.disabled=true;
+   if(session.node){session.node.port.postMessage({type:'flush'});session.timer=setTimeout(sendStop,500)}
+   else sendStop();
+  };
+  try{
+   session.mic=shared?stream:await navigator.mediaDevices.getUserMedia({audio:true,video:false});
+   if(session.closed||liveSession!==session){if(!shared)session.mic.getTracks().forEach(t=>t.stop());return}
+   session.context=new AudioContext();
+   await session.context.resume();
+   await session.context.audioWorklet.addModule('/assets/live-pcm.js?v=3.2.0');
+   if(session.closed)return;
+   const url=new URL('/cases/'+encodeURIComponent(cid)+'/interviews/'+encodeURIComponent(i)+'/live-transcription',location.href);
+   url.protocol=location.protocol==='https:'?'wss:':'ws:';
+   session.socket=new WebSocket(url.toString());
+   const ws=session.socket;ws.binaryType='arraybuffer';
+   session.timer=setTimeout(()=>cleanup(L('Connection timed out','Muda wa kuunganisha umekwisha')),35000);
+   ws.onopen=()=>ws.send(JSON.stringify({type:'start',csrf,language:language.querySelector('select').value}));
+   ws.onmessage=e=>{
+    let msg;try{msg=JSON.parse(e.data)}catch(_){return}
+    if(msg.type==='ready'){
+     clearTimeout(session.timer);if(session.stopping||session.closed)return;
+     try{
+      session.source=session.context.createMediaStreamSource(session.mic);
+      session.node=new AudioWorkletNode(session.context,'hld-pcm');
+      const mutedGain=session.context.createGain();mutedGain.gain.value=0;
+      session.source.connect(session.node).connect(mutedGain).connect(session.context.destination);
+      session.node.port.onmessage=ev=>{
+       if(session.closed||ws.readyState!==WebSocket.OPEN)return;
+       if(ev.data?.type==='flushed'){clearTimeout(session.timer);sendStop();return;}
+       if(ev.data instanceof ArrayBuffer){
+        if(ws.bufferedAmount>480000){cleanup(L('Network too slow; stopped to prevent data loss.','Mtandao ni wa polepole; streaming imesimamishwa.'));return}
+        ws.send(ev.data);
+       }
+      };
+      session.timer=setTimeout(()=>session.finish(),Math.max(1,msg.max_seconds-1)*1000);
+      status.textContent=L('● Live — drafts are unverified','● Live — maandishi ni rasimu');commit.disabled=false;stop.disabled=false;
+     }catch(_){cleanup(L('Browser audio setup failed','Usanidi wa sauti umeshindwa'))}
+    }else if(msg.type==='finished'){cleanup(L('Final segments received. Review before saving.','Vipande vya mwisho vimepokelewa. Hakiki kabla ya kuhifadhi.'))}
+    else if(msg.type==='finishing'){status.textContent=L('Finalizing…','Inakamilisha…')}
+    else if(msg.type==='error'){cleanup(msg.message)}
+    else if(msg.item_id&&['committed','delta','completed','failed'].includes(msg.type)){
+     const seg=items.get(msg.item_id)||{arrival:sequence++,text:'',final:false,failed:false};
+     if(msg.type==='committed')seg.order=msg.sequence;
+     else if(msg.type==='delta'&&!seg.final)seg.text=(seg.text+msg.delta).slice(0,30000);
+     else if(msg.type==='completed'){seg.text=msg.transcript;seg.final=true;}
+     else if(msg.type==='failed')seg.failed=true;
+     items.set(msg.item_id,seg);display();
+    }
+   };
+   ws.onerror=()=>cleanup(L('Live service connection failed','Kuunganisha huduma ya live kumeshindwa'));
+   ws.onclose=()=>cleanup(L('Connection closed; review any drafts','Muunganisho umefungwa; hakiki rasimu'));
+  }catch(e){cleanup(L('Microphone or browser unavailable','Maikrofoni au browser haipatikani'));throw e}
+ }
+ return panel(L('Live Streaming Transcription','Maandishi ya moja kwa moja'),p(L('Stream microphone audio to the configured provider. The live drafts are not saved automatically. No speaker identities are inferred. Start audio/video recording first if you also need the original file. Maximum five minutes per live session; a shared recording stops at its clip limit.','Tuma sauti ya maikrofoni moja kwa moja kwa AI ya nje. Rasimu hazihifadhiwi moja kwa moja wala hazitambui utambulisho wa mtu. Anza rekodi ya sauti/video kwanza kama unahitaji faili asili. Hadi dakika tano kwa session; rekodi inayoshirikiwa huisha kwenye kikomo chake.'),'muted small'),language,status,box('row',start,commit,stop),drafts);
+}
 async function interviews(){
  const hdr=heading(L('Interview Studio','Studio ya mahojiano'),L('Set the objective, record with consent, and receive neutral follow-up questions.','Weka lengo, rekodi kwa ridhaa na pata maswali ya ufafanuzi.'),[selectCase()]);
  if(!selected)return [hdr,needCase()];const cid=selected;
@@ -243,7 +340,7 @@ async function interviews(){
  drawTurns(detail);drawSuggestions(suggestions);
  const clips=panel(L('Interview recordings','Rekodi za mahojiano'),detail.recordings?.length?detail.recordings.map(e=>listItem(e.filename,e.recording_role,e.created_at.slice(0,19),recordingActions(cid,e,c,(text,speaker)=>{if(answerForm){answerForm.querySelector('textarea[name="answer"]').value=text;answerForm.querySelector('input[name="speaker"]').value=speaker}}))):empty(L('No recordings linked to this interview.','Hakuna rekodi zilizounganishwa na mahojiano haya.')),c.media?btn(L('Compare reference and answers','Linganisha rejea na majibu'),async()=>{const r=await api(base+'/comparison');modal(L('Recording comparison','Ulinganifu wa rekodi'),box('stack',notice(r.notice),table([L('File','Faili'),L('Type','Aina'),'dBFS','Hz',L('Seconds','Sekunde'),'Δ dBFS','Δ Hz'],r.clips.map(x=>[x.filename,x.recording_role,x.rms_dbfs,x.periodic_hz??'—',x.decoded_seconds,x.delta_dbfs??'—',x.delta_hz??'—']))))}):null);
  const external=c.external_ai?writeBtn(L('Request external AI questions','Omba maswali ya AI ya nje'),async()=>{if(!confirm(L('Send reviewed interview context to the configured provider?','Tuma muktadha wa mahojiano kwa AI ya nje?')))return;const r=await api(base+'/ai-questions','POST',{language:lang});if(r.suggestions.length)drawSuggestions(r);else toast(r.notice,true)}):null;
- return [hdr,box('two',ls,panel(detail.title,tag(detail.mode||'audio'),h('h3',L('Objective','Lengo')),p(detail.objective||L('Not specified','Halijawekwa')),h('h3',L('Context','Muktadha')),p(detail.context||'—'))),box('two',panel(L('Interview transcript','Maandishi ya mahojiano'),turnList,answerForm),panel(L('AI Copilot · local rules','Msaidizi wa AI · kanuni za ndani'),suggestionList,external)),consentCard(cid,c),recorderPanel(cid,c,invId),clips,btn(L('Review recording and audio features','Hakiki rekodi na vipimo vya sauti'),()=>go('evidence'))].filter(Boolean);
+ return [hdr,box('two',ls,panel(detail.title,tag(detail.mode||'audio'),h('h3',L('Objective','Lengo')),p(detail.objective||L('Not specified','Halijawekwa')),h('h3',L('Context','Muktadha')),p(detail.context||'—'))),consentCard(cid,c),recorderPanel(cid,c,invId),box('two',box('stack',liveTranscriptionPanel(cid,invId,c,answerForm),panel(L('Interview transcript','Maandishi ya mahojiano'),turnList,answerForm)),panel(L('AI Copilot · local rules','Msaidizi wa AI · kanuni za ndani'),suggestionList,external)),clips,btn(L('Review recording and audio features','Hakiki rekodi na vipimo vya sauti'),()=>go('evidence'))].filter(Boolean);
 }
 function analysisResult(r){
  const b=r.baseline;const refs=Object.entries(r.references||{});const provider=r.provider||{};
@@ -318,7 +415,7 @@ async function adminView(){
  box('metrics',metric(L('Engine','Injini'),sys.engine),metric(L('Database','Hifadhidata'),sys.database),metric(L('Provider','AI provider'),sys.provider_configured?L('Configured','Imewekwa'):L('Local','Ndani'))),
  panel(L('Model & modules','Model na vitengo'),p(sys.provider_model),box('row',Object.values(sys.modules).map(m=>tag(m,'ok'))),p(Object.entries(sys.media_tools).map(([k,v])=>k+': '+(v?'available':'unavailable')).join(' · '),'muted small'),notice(L('Provider configuration is not evidence of a successful live request.','Usanidi wa provider si uthibitisho wa ombi hai lililofaulu.'))),
  panel(L('User management','Usimamizi wa watumiaji'),create,table([L('Username','Jina'),L('Role','Jukumu'),L('Status','Hali'),L('Actions','Vitendo')],rows)),
- panel(L('Human Intelligence Research Lab','Maabara ya utafiti wa akili'),notice(L('Engineering checks only; no scientifically validated lie classifier.','Majaribio ya kiufundi tu; hakuna model iliyothibitishwa ya kutambua uongo.')),table([L('Capability','Uwezo'),L('Configuration','Usanidi')],[['Local audio',String(cap.local_audio)],['Video frame motion',String(cap.vision.frame_motion)],['Face landmarks',String(cap.vision.face_landmarks)],['Pose landmarks',String(cap.vision.pose_landmarks)],['External transcription',String(cap.external_transcription)]]),btn(L('Open knowledge registry','Fungua maktaba ya maarifa'),()=>go('knowledge'))),panel(L('Regression evaluation','Majaribio ya regression'),btn(L('Run evaluation','Endesha majaribio'),async()=>{await api('/api/admin/evaluate','POST',{});render()},'primary'),ev?box('stack',p(ev.passed+'/'+ev.total+' — '+ev.scope),ev.results.map(r=>listItem(r.name,r.passed?'PASS':'FAIL'))):empty(L('No evaluation run yet.','Hakuna jaribio lililoendeshwa.'))),
+ panel(L('Human Intelligence Research Lab','Maabara ya utafiti wa akili'),notice(L('Engineering checks only; no scientifically validated lie classifier.','Majaribio ya kiufundi tu; hakuna model iliyothibitishwa ya kutambua uongo.')),table([L('Capability','Uwezo'),L('Configuration','Usanidi')],[['Local audio',String(cap.local_audio)],['Video frame motion',String(cap.vision.frame_motion)],['Face landmarks',String(cap.vision.face_landmarks)],['Pose landmarks',String(cap.vision.pose_landmarks)],['External transcription',String(cap.external_transcription)],['Live transcription (configured)',String(cap.live_transcription_configured)]]),btn(L('Open knowledge registry','Fungua maktaba ya maarifa'),()=>go('knowledge'))),panel(L('Regression evaluation','Majaribio ya regression'),btn(L('Run evaluation','Endesha majaribio'),async()=>{await api('/api/admin/evaluate','POST',{});render()},'primary'),ev?box('stack',p(ev.passed+'/'+ev.total+' — '+ev.scope),ev.results.map(r=>listItem(r.name,r.passed?'PASS':'FAIL'))):empty(L('No evaluation run yet.','Hakuna jaribio lililoendeshwa.'))),
  panel(L('Audit activity','Historia ya shughuli'),audit.length?table([L('Action','Kitendo'),L('Subject','Rejea'),L('Date','Tarehe')],audit.slice(0,50).map(a=>[a.action,a.subject||'—',a.created_at.slice(0,19)])):empty(L('No audit events','Hakuna shughuli')))
  ];
 }

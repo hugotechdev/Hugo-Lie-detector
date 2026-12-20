@@ -1,12 +1,12 @@
 """Hugo Lie Detector — integrated workbench."""
-import os,json,time,hmac,base64,secrets,hashlib,struct,re,threading
+import os,json,time,hmac,base64,secrets,hashlib,struct,re,threading,asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
-from fastapi import FastAPI,Depends,HTTPException,Request,UploadFile,File
+from fastapi import FastAPI,Depends,HTTPException,Request,UploadFile,File,WebSocket
 from fastapi.responses import FileResponse,HTMLResponse,Response,JSONResponse
 from pydantic import BaseModel,Field,ConfigDict
-from . import storage as S,brain,knowledge,media,acoustics,vision,interview as copilot
+from . import storage as S,brain,knowledge,media,acoustics,vision,live_transcription,interview as copilot
 ROOT=Path(__file__).parent
 @asynccontextmanager
 async def lifespan(app):
@@ -14,7 +14,7 @@ async def lifespan(app):
     with S.db() as d:
         knowledge.seed(d);knowledge.seed_v3(d)
     yield
-app=FastAPI(title='HUGO LIE DETECTOR',version='3.1.0',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(title='HUGO LIE DETECTOR',version='3.2.0',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 @app.middleware('http')
 async def headers(request,call_next):
     try: length=int(request.headers.get('content-length','0'))
@@ -153,13 +153,13 @@ def add_claim(d,cid,b):
 @app.get('/health')
 def health():
     with S.db() as d:d.one('SELECT 1 AS ok')
-    return {'status':'ok','version':'3.1.0'}
+    return {'status':'ok','version':'3.2.0'}
 @app.get('/')
 @app.get('/login')
 def home():return FileResponse(ROOT/'static'/'index.html')
 @app.get('/assets/{name}')
 def assets(name:str):
-    if name not in ('app.js','style.css','manifest.webmanifest','sw.js','icon.png','icon-512.png'):error(404,'Not found')
+    if name not in ('app.js','style.css','manifest.webmanifest','sw.js','icon.png','icon-512.png','live-pcm.js'):error(404,'Not found')
     return FileResponse(ROOT/'static'/name,headers={'Service-Worker-Allowed':'/'} if name=='sw.js' else {})
 @app.post('/api/auth/login')
 def login(b:Credentials,request:Request):
@@ -532,9 +532,63 @@ def case_timeline(cid:str,u=Depends(user)):
     with S.db() as d:
         c=case(d,cid,u);claims,ev=records(d,cid,u);_,issues=brain.candidates(claims)
         return {'case':c['title'],'dated_claims':sorted([{'id':x['id'],'date':x['event_date'],'speaker':x['speaker'],'text':x['text'],'status':x['review_status']} for x in claims if x.get('event_date')],key=lambda x:x['date']),'undated_claims':[{'id':x['id'],'speaker':x['speaker'],'text':x['text']} for x in claims if not x.get('event_date')],'sources':[{'id':x['id'],'name':x['filename'],'uploaded_at':x['created_at'],'status':x['status']} for x in ev],'potential_conflicts':issues,'notice':'Claim event dates are reported dates, not verified event times; evidence upload time is not event time.'}
+# One active live transcription connection per account per worker; no browser-visible API key.
+live_accounts=set()
+live_lock=threading.Lock()
+def live_authorize(token,cid,i,csrf_token):
+    with S.db() as d:
+        u=d.one('SELECT u.id,u.username,u.role,u.active,s.csrf,s.expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=?',(S.digest(token),))
+        if not u or not u['active'] or u['expires']<int(time.time()) or u['role']=='viewer':return None
+        if not hmac.compare_digest(u['csrf'],csrf_token):return None
+        if not d.one('SELECT id FROM cases WHERE id=? AND owner_id=?',(cid,u['id'])):return None
+        if not d.one('SELECT id FROM interviews WHERE id=? AND case_id=?',(i,cid)):return None
+        if not consent(d,cid,'media') or not consent(d,cid,'external_ai'):return None
+        return u
+@app.websocket('/cases/{cid}/interviews/{i}/live-transcription')
+async def live_transcription_socket(ws:WebSocket,cid:str,i:str):
+    origin=ws.headers.get('origin')
+    host=ws.headers.get('host','')
+    if not origin or origin not in ('https://'+host,'http://'+host):
+        await ws.close(code=1008);return
+    token=ws.cookies.get('tia_session','')
+    if not token:
+        await ws.close(code=1008);return
+    await ws.accept()
+    registered=None
+    try:
+        hello=await asyncio.wait_for(ws.receive_text(),timeout=10)
+        if len(hello)>1024:raise live_transcription.StreamError('Invalid handshake')
+        msg=json.loads(hello)
+        if not isinstance(msg,dict) or set(msg)!={'type','csrf','language'} or msg['type']!='start' or msg['language'] not in ('sw','en','both') or not isinstance(msg['csrf'],str):raise live_transcription.StreamError('Invalid handshake')
+        csrf_token=msg['csrf']
+        async def authorize():return await asyncio.to_thread(live_authorize,token,cid,i,csrf_token)
+        u=await authorize()
+        if not u:
+            await ws.send_json({'type':'error','message':'Login, write access and both media and external AI consent are required'})
+            await ws.close(code=1008);return
+        key=os.getenv('OPENAI_API_KEY','')
+        if not key:raise live_transcription.StreamError('Live transcription provider is not configured')
+        limit('live-transcription:'+u['id'],12,3600)
+        with live_lock:
+            if u['id'] in live_accounts:raise live_transcription.StreamError('Another live transcription session is active')
+            live_accounts.add(u['id']);registered=u['id']
+        with S.db() as d:audit(d,u,'live_transcription_started',i)
+        async with live_transcription.connect_provider(key,S.digest(u['id'])) as upstream:
+            await live_transcription.relay(ws,upstream,msg['language'],authorize)
+        await ws.close(code=1000)
+    except live_transcription.StreamError as exc:
+        try:await ws.send_json({'type':'error','message':str(exc)});await ws.close(code=1008)
+        except Exception:pass
+    except Exception:
+        # Never relay raw upstream error details because they can contain secrets or audio-related data.
+        try:await ws.send_json({'type':'error','message':'Live transcription unavailable or interrupted. Review any partial transcript.'});await ws.close(code=1011)
+        except Exception:pass
+    finally:
+        if registered:
+            with live_lock:live_accounts.discard(registered)
 @app.get('/api/capabilities')
 def capabilities(u=Depends(user)):
-    return {'vision':vision.model_status(),'external_transcription':bool(os.getenv('OPENAI_API_KEY')),'local_audio':bool(__import__('shutil').which('ffmpeg')),'question_copilot':'local rules + optional consent-gated provider','scientific_validation':False}
+    return {'vision':vision.model_status(),'external_transcription':bool(os.getenv('OPENAI_API_KEY')),'live_transcription_configured':bool(os.getenv('OPENAI_API_KEY')),'local_audio':bool(__import__('shutil').which('ffmpeg')),'question_copilot':'local rules + optional consent-gated provider','scientific_validation':False}
 @app.get('/cases/{cid}/report')
 def report(cid:str,u=Depends(user)):
     with S.db() as d:

@@ -145,6 +145,69 @@ class Integration(unittest.TestCase):
     self.consent(cid,'external_ai',False)
     self.assertEqual(self.c.post(f'/cases/{cid}/evidence/{eid}/diarize',json={'language':'en'},headers=self.h).status_code,403)
     self.assertEqual(self.c.post(f'/cases/{cid}/interviews/{iid}/ai-questions',json={'language':'en'},headers=self.h).status_code,403)
+ def test_v32_live_transcription_relay(self):
+    import asyncio
+    from contextlib import asynccontextmanager
+    from starlette.websockets import WebSocketDisconnect
+    cid=self.new_case();self.consent(cid,'media');self.consent(cid,'external_ai')
+    iid=self.post(f'/cases/{cid}/interviews',{'title':'Live test','objective':'Verify synthetic stream'},201)['id']
+    path=f'/cases/{cid}/interviews/{iid}/live-transcription'
+    forwarded=[]
+    class FakeProvider:
+        def __init__(self):
+            self.events=asyncio.Queue()
+            self.events.put_nowait(json.dumps({'type':'session.created'}))
+            self.n=0
+        async def send(self,raw):
+            event=json.loads(raw);forwarded.append(event)
+            if event['type']=='session.update':
+                await self.events.put(json.dumps({'type':'session.updated'}))
+            if event['type']=='input_audio_buffer.commit':
+                self.n+=1; iid='mock-'+str(self.n)
+                for response in [{'type':'conversation.item.input_audio_transcription.delta','item_id':iid,'delta':'Synthetic'}, {'type':'input_audio_buffer.committed','item_id':iid},{'type':'conversation.item.input_audio_transcription.completed','item_id':iid,'transcript':'Synthetic only'}]:
+                    await self.events.put(json.dumps(response))
+        async def recv(self):return await self.events.get()
+    @asynccontextmanager
+    async def fake(key,safety_id):
+        self.assertEqual(key,'test-key');yield FakeProvider()
+    with patch.dict(os.environ,{'OPENAI_API_KEY':'test-key'}),patch('app.live_transcription.connect_provider',fake):
+        with self.c.websocket_connect(path,headers={'origin':'http://testserver'}) as ws:
+            ws.send_json({'type':'start','csrf':self.me['csrf'],'language':'both'})
+            self.assertEqual(ws.receive_json()['type'],'ready')
+            ws.send_bytes(bytes(4800))
+            ws.send_json({'type':'commit'})
+            seen=[]
+            while 'completed' not in seen:
+                message=ws.receive_json();seen.append(message['type'])
+            self.assertIn('delta',seen);self.assertIn('committed',seen)
+            ws.send_json({'type':'stop'})
+            self.assertEqual(ws.receive_json()['type'],'finishing')
+            self.assertEqual(ws.receive_json()['type'],'finished')
+        self.assertEqual(forwarded[0]['session']['audio']['input']['transcription']['languages'],['sw','en'])
+        self.assertEqual(forwarded[1]['type'],'input_audio_buffer.append')
+        self.assertEqual(len(base64.b64decode(forwarded[1]['audio'])),4800)
+        self.assertEqual(len(self.c.get(f'/cases/{cid}/interviews/{iid}').json()['turns']),0)
+        # Active relay checks consent again even when the client sends nothing.
+        with self.c.websocket_connect(path,headers={'origin':'http://testserver'}) as ws:
+            ws.send_json({'type':'start','csrf':self.me['csrf'],'language':'en'})
+            self.assertEqual(ws.receive_json()['type'],'ready')
+            self.consent(cid,'external_ai',False)
+            self.assertEqual(ws.receive_json()['type'],'error')
+        self.consent(cid,'external_ai',True)
+        with self.assertRaises(WebSocketDisconnect):
+            with self.c.websocket_connect(path,headers={'origin':'https://untrusted.invalid'}):pass
+        self.consent(cid,'external_ai',False)
+        with self.c.websocket_connect(path,headers={'origin':'http://testserver'}) as ws:
+            ws.send_json({'type':'start','csrf':self.me['csrf'],'language':'sw'})
+            self.assertEqual(ws.receive_json()['type'],'error')
+    # Cross-case access and bad anti-CSRF token reject before connecting upstream.
+    self.consent(cid,'external_ai',True)
+    other=self.new_case()
+    with patch.dict(os.environ,{'OPENAI_API_KEY':'test-key'}),patch('app.live_transcription.connect_provider',fake):
+        for url,token in [(f'/cases/{other}/interviews/{iid}/live-transcription',self.me['csrf']),(path,'invalid')]:
+            with self.c.websocket_connect(url,headers={'origin':'http://testserver'}) as ws:
+                ws.send_json({'type':'start','csrf':token,'language':'en'})
+                self.assertEqual(ws.receive_json()['type'],'error')
  def test_chat_and_retrieval(self):
     cid=self.new_case();i=self.post('/api/chats',{'case_id':cid,'title':'Research'},201)['id'];r=self.post(f'/api/chats/{i}/messages',{'text':'How does evidence integrity work?','language':'en'})
     self.assertTrue(r['references']);self.assertIn('Local knowledge retrieval',r['text']);self.assertEqual(len(self.c.get('/api/chats/'+i).json()['messages']),2)

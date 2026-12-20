@@ -153,3 +153,5 @@ input,select,textarea{background:var(--surface2);border-color:var(--line)}.auth-
 }
 
 .interview-preview{display:block;width:100%;max-width:520px;aspect-ratio:4/3;background:#081126;border:1px solid var(--line);border-radius:10px;object-fit:contain}
+
+.live-transcript-feed{max-height:440px;overflow:auto;min-width:0}

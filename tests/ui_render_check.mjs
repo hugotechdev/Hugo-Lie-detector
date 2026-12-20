@@ -42,11 +42,14 @@ await t.api('/cases/'+cid+'/interviews/'+inv.id+'/turns','POST',{question:'What 
 const chat=await t.api('/api/chats','POST',{title:'Test chat',case_id:cid});
 await t.api('/api/chats/'+chat.id+'/messages','POST',{text:'How does evidence work?',language:'en'});
 const result=await t.api('/cases/'+cid+'/analyse','POST',{focus:'all',language:'en'});
+await t.api('/cases/'+cid+'/consents','POST',{scope:'media',granted:true,statement:'Synthetic participant consent for DOM test.'});
+await t.api('/cases/'+cid+'/consents','POST',{scope:'external_ai',granted:true,statement:'Synthetic external consent for DOM test.'});
 const screens={dashboard:'Welcome to Hugo Lie Detector',cases:'DOM-test fixture',interviews:'Synthetic interview',evidence:'fixture.txt',analysis:'Potential inconsistencies',reports:'Last saved analysis',chat:'Test chat',knowledge:'Source registry',account:'Security',admin:'User management'};
 for(const [screen,expect] of Object.entries(screens)){
  const text=await t.set(screen,cid,chat.id,inv.id,result);
  assert.ok(text.includes(expect),screen+': '+text.slice(0,160));
  assert.ok(!text.includes('[object Object]'),screen+' invalid rendering');
+ if(screen==='interviews')assert.ok(text.includes('Live Streaming Transcription')&&text.includes('Start live transcription'));
  console.log('PASS DOM construction: '+screen);
 }
 await t.api('/cases/'+cid,'DELETE');
