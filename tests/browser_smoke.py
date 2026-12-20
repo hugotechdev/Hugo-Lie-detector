@@ -14,11 +14,10 @@ with sync_playwright() as p:
  page.locator('#workspace').wait_for(state='visible')
  page.locator('#view .hero').wait_for()
  page.get_by_role('button',name='SW / EN').click()
- page.get_by_role('heading',name='Intelligence workspace').wait_for()
+ page.get_by_role('heading',name='Welcome to Truth Intelligence AI').wait_for()
  page.screenshot(path='/tmp/tia-dashboard.png',full_page=True)
- page.get_by_role('button',name='+ New investigation').click()
+ page.get_by_role('button',name='Start New Case').click()
  page.locator('#dialog input[name=title]').fill('Fictional browser case')
- page.locator('#dialog textarea[name=description]').fill('Test evidence only')
  page.get_by_role('button',name='Create case').click()
  page.get_by_role('heading',name='Fictional browser case').wait_for()
  for text in ['I left the office at 17:00','I arrived home at 16:30']:

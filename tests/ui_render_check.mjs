@@ -42,7 +42,7 @@ await t.api('/cases/'+cid+'/interviews/'+inv.id+'/turns','POST',{question:'What 
 const chat=await t.api('/api/chats','POST',{title:'Test chat',case_id:cid});
 await t.api('/api/chats/'+chat.id+'/messages','POST',{text:'How does evidence work?',language:'en'});
 const result=await t.api('/cases/'+cid+'/analyse','POST',{focus:'all',language:'en'});
-const screens={dashboard:'Intelligence workspace',cases:'DOM-test fixture',interviews:'Synthetic interview',evidence:'fixture.txt',analysis:'Potential inconsistencies',reports:'Last saved analysis',chat:'Test chat',knowledge:'Source registry',account:'Security',admin:'User management'};
+const screens={dashboard:'Welcome to Truth Intelligence AI',cases:'DOM-test fixture',interviews:'Synthetic interview',evidence:'fixture.txt',analysis:'Potential inconsistencies',reports:'Last saved analysis',chat:'Test chat',knowledge:'Source registry',account:'Security',admin:'User management'};
 for(const [screen,expect] of Object.entries(screens)){
  const text=await t.set(screen,cid,chat.id,inv.id,result);
  assert.ok(text.includes(expect),screen+': '+text.slice(0,160));
