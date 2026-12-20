@@ -33,7 +33,7 @@ class _WorkspaceState extends State<Workspace> {
     super.initState();
     final uri = Uri.tryParse(configuredUrl);
     if (uri == null || uri.scheme != 'https' || uri.host.isEmpty || uri.userInfo.isNotEmpty || uri.hasQuery || uri.hasFragment) {
-      error = 'Build configuration missing: set TIA_BACKEND_URL to the HTTPS Hugo Tech deployment.';
+      error = 'Build configuration missing: set TIA_BACKEND_URL to the HTTPS Hugo Lie Detector deployment.';
       return;
     }
     home = uri;

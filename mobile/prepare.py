@@ -28,7 +28,7 @@ if plist.exists():
     info['CFBundleDisplayName']='Hugo Lie Detector'
     with plist.open('wb') as f:plistlib.dump(info,f)
 
-# Replace iOS template icon images with the Hugo Tech application icon.
+# Replace iOS template icon images with the Hugo Lie Detector application icon.
 iconset=dest/'ios'/'Runner'/'Assets.xcassets'/'AppIcon.appiconset'
 contents=iconset/'Contents.json'
 if contents.exists():
