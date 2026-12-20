@@ -76,6 +76,75 @@ class Integration(unittest.TestCase):
     cid=self.new_case();i=self.post(f'/cases/{cid}/interviews',{'title':'Interview'},201)['id']
     t=self.post(f'/cases/{cid}/interviews/{i}/turns',{'question':'What happened?','answer':'I was at work','speaker':'A'})
     r=self.c.get(f'/cases/{cid}/interviews/{i}').json();self.assertEqual(r['turns'][0]['claim_id'],t['claim_id']);self.assertEqual(self.c.get(f'/cases/{cid}/report').json()['summary']['claim_count'],1)
+ def test_v3_interview_briefing_and_suggestions(self):
+    cid=self.new_case();root=f'/cases/{cid}/interviews'
+    iid=self.post(root,{'title':'Test session','objective':'Clarify delivery time','context':'Synthetic delivery log','mode':'video'},201)['id']
+    path=root+'/'+iid
+    self.assertEqual(self.c.get(path).json()['objective'],'Clarify delivery time')
+    before=self.c.get(path+'/suggestions?language=en').json();self.assertEqual(before['mode'],'local_rules')
+    t=self.post(path+'/turns',{'question':'When was it delivered?','answer':'I am not sure','speaker':'A'})
+    after=self.c.get(path+'/suggestions?language=en').json()
+    self.assertEqual(after['latest_turn_id'],t['id'])
+    self.assertTrue(any(q['kind']=='clarify' for q in after['suggestions']))
+    other=self.new_case()
+    self.assertEqual(self.c.get(f'/cases/{other}/interviews/{iid}/suggestions').status_code,404)
+ def test_v3_local_acoustic_analysis(self):
+    import shutil,wave,math
+    if not shutil.which('ffmpeg'):self.skipTest('FFmpeg unavailable')
+    cid=self.new_case();self.consent(cid,'media')
+    buf=io.BytesIO()
+    with wave.open(buf,'wb') as w:
+        w.setnchannels(1);w.setsampwidth(2);w.setframerate(8000)
+        w.writeframes(b''.join(struct.pack('<h',int(10000*math.sin(2*math.pi*200*n/8000))) for n in range(8000)))
+    uploaded=self.c.post(f'/cases/{cid}/evidence',files={'file':('test.wav',buf.getvalue())},headers=self.h)
+    self.assertEqual(uploaded.status_code,201,uploaded.text)
+    uri=f'/cases/{cid}/evidence/{uploaded.json()["id"]}/acoustics'
+    result=self.post(uri,{})
+    self.assertAlmostEqual(result['periodic_hz_median'],200,delta=12)
+    self.assertEqual(result['decoded_seconds'],1)
+    self.assertEqual(result['clipped_percent'],0)
+    self.consent(cid,'media',False)
+    self.assertEqual(self.c.post(uri,json={},headers=self.h).status_code,403)
+ def test_v31_recording_link_video_and_observations(self):
+    import subprocess,shutil
+    if not shutil.which('ffmpeg'):self.skipTest('FFmpeg unavailable')
+    cid=self.new_case();other=self.new_case()
+    i=self.post(f'/cases/{cid}/interviews',{'title':'Synthetic visual session','objective':'Check source'},201)['id']
+    self.consent(cid,'media');self.consent(other,'media')
+    with tempfile.TemporaryDirectory() as t:
+        f=Path(t)/'video.mp4'
+        subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=c=blue:s=160x120:r=10','-t','2','-c:v','mpeg4',str(f)],check=True)
+        data=f.read_bytes()
+    fail=self.c.post(f'/cases/{other}/evidence?interview_id={i}',files={'file':('video.mp4',data)},headers=self.h)
+    self.assertEqual(fail.status_code,404)
+    upload=self.c.post(f'/cases/{cid}/evidence?interview_id={i}&recording_role=baseline',files={'file':('video.mp4',data)},headers=self.h);self.assertEqual(upload.status_code,201,upload.text)
+    eid=upload.json()['id'];root=f'/cases/{cid}/evidence/{eid}'
+    result=self.post(root+'/vision',{})
+    self.assertGreaterEqual(result['sampled_frames'],3)
+    self.assertTrue(all(a['frame_change_percent']==0 for a in result['frames'][1:]))
+    self.assertEqual(self.c.get(root+'/observations').json()[0]['kind'],'video')
+    self.assertEqual(self.c.get(root+'/play').content,data)
+    self.assertEqual(self.c.get(f'/cases/{cid}/interviews/{i}').json()['recordings'][0]['recording_role'],'baseline')
+    self.assertEqual(self.c.get(f'/cases/{cid}/timeline').json()['sources'][0]['id'],eid)
+    self.consent(cid,'media',False)
+    self.assertEqual(self.c.get(root+'/play').status_code,403)
+    self.assertEqual(self.c.get(root+'/observations').status_code,403)
+    self.assertEqual(self.c.post(root+'/vision',headers=self.h,json={}).status_code,403)
+ def test_v31_provider_diarization_and_ai_questions(self):
+    import wave
+    cid=self.new_case();self.consent(cid,'media');self.consent(cid,'external_ai')
+    iid=self.post(f'/cases/{cid}/interviews',{'title':'Synthetic interview','objective':'Check time'},201)['id']
+    buf=io.BytesIO()
+    with wave.open(buf,'wb') as w:w.setnchannels(1);w.setsampwidth(2);w.setframerate(8000);w.writeframes(bytes(1600))
+    r=self.c.post(f'/cases/{cid}/evidence?interview_id={iid}',files={'file':('test.wav',buf.getvalue())},headers=self.h)
+    self.assertEqual(r.status_code,201,r.text);eid=r.json()['id']
+    with patch('app.media.transcribe',return_value={'text':'Synthetic response','segments':[{'speaker':'A','start':0,'end':.1,'text':'Synthetic response'}]}):
+        r=self.post(f'/cases/{cid}/evidence/{eid}/diarize',{'language':'en'});self.assertEqual(r['segments'][0]['speaker'],'A')
+    with patch('app.brain.provider',return_value={'mode':'provider','suggestions':{'questions':[{'text':'What do you remember?','refs':[]}]}}):
+        r=self.post(f'/cases/{cid}/interviews/{iid}/ai-questions',{'language':'en'});self.assertEqual(r['suggestions'][0]['question'],'What do you remember?')
+    self.consent(cid,'external_ai',False)
+    self.assertEqual(self.c.post(f'/cases/{cid}/evidence/{eid}/diarize',json={'language':'en'},headers=self.h).status_code,403)
+    self.assertEqual(self.c.post(f'/cases/{cid}/interviews/{iid}/ai-questions',json={'language':'en'},headers=self.h).status_code,403)
  def test_chat_and_retrieval(self):
     cid=self.new_case();i=self.post('/api/chats',{'case_id':cid,'title':'Research'},201)['id'];r=self.post(f'/api/chats/{i}/messages',{'text':'How does evidence integrity work?','language':'en'})
     self.assertTrue(r['references']);self.assertIn('Local knowledge retrieval',r['text']);self.assertEqual(len(self.c.get('/api/chats/'+i).json()['messages']),2)

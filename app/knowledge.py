@@ -51,3 +51,14 @@ def retrieve(d,query,domains=(),limit=5):
         if r['domain'].casefold() in [x.casefold() for x in domains]:score+=1.2
         if score>0:scored.append((score,r))
     return [dict(r) for _,r in sorted(scored,key=lambda x:x[0],reverse=True)[:limit]]
+
+
+def seed_v3(d):
+    if d.one('SELECT k FROM app_settings WHERE k=?',('seed_hld_v3',)):return
+    items=[
+      ('Acoustics','Voice signal and acoustic descriptors','https://www.nidcd.nih.gov/health/taking-care-your-voice','Vocal fold vibration, airflow and resonance produce speech. Pitch, amplitude and spectral features describe a signal, not sincerity or intent. Changes can reflect microphone placement, environment, health or speaking style. / Vipimo vya sauti si kipimo cha nia au uongo.'),
+      ('Behavioural','Observed movement and geometry','https://pubmed.ncbi.nlm.nih.gov/30609913/','Visible movement and acoustic patterns are weak and unreliable indicators of deception. The same movement can have many explanations. Geometric landmarks are observations, not hidden mental states. / Miondoko haithibitishi uongo.'),
+      ('Emotional prosody','Acoustics and emotional expression','https://pmc.ncbi.nlm.nih.gov/articles/PMC12231869/','Research has not established a universal mapping from acoustic features to a particular internal emotion. Use context and voluntary self-report, distinguish speakers and confirm interpretation. / Hisia zihakikiwe na maelezo ya mhusika mwenyewe.'),
+      ('Spiritual','Reflection on conscience and intention','Original reflection notes, not scientific measurement','Voluntary reflection may consider conscience, truth, compassion, responsibility and intentions as described by the speaker. No frequency, AI model or gesture can verify spiritual condition or read hidden intentions. / Tafakari ya hiari kuhusu dhamiri na nia si kipimo cha kisayansi.')]
+    for domain,title,source,content in items:add(d,title,domain,source,'Original instructional synthesis; expert review pending',content,'starter')
+    d.run('INSERT INTO app_settings(k,v) VALUES(?,?)',('seed_hld_v3','yes'))
