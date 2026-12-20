@@ -14,7 +14,7 @@ with sync_playwright() as p:
  page.locator('#workspace').wait_for(state='visible')
  page.locator('#view .hero').wait_for()
  page.get_by_role('button',name='SW / EN').click()
- page.get_by_role('heading',name='Welcome to Truth Intelligence AI').wait_for()
+ page.get_by_role('heading',name='Welcome to Hugo Lie Detector').wait_for()
  page.screenshot(path='/tmp/tia-dashboard.png',full_page=True)
  page.get_by_role('button',name='Start New Case').click()
  page.locator('#dialog input[name=title]').fill('Fictional browser case')

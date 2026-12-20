@@ -14,7 +14,7 @@ if manifest.exists():
     ns='http://schemas.android.com/apk/res/android';ET.register_namespace('android',ns)
     tree=ET.parse(manifest);root=tree.getroot()
     ET.SubElement(root,'uses-permission',{f'{{{ns}}}name':'android.permission.INTERNET'})
-    app=root.find('application');app.set(f'{{{ns}}}label','Truth Intelligence AI');app.set(f'{{{ns}}}usesCleartextTraffic','false')
+    app=root.find('application');app.set(f'{{{ns}}}label','Hugo Lie Detector');app.set(f'{{{ns}}}usesCleartextTraffic','false')
     tree.write(manifest,encoding='utf-8',xml_declaration=True)
     # Use project launcher icon for every standard density; preserve adaptive icon config if template adds it.
     from PIL import Image
@@ -25,7 +25,7 @@ if manifest.exists():
 plist=dest/'ios'/'Runner'/'Info.plist'
 if plist.exists():
     with plist.open('rb') as f: info=plistlib.load(f)
-    info['CFBundleDisplayName']='Truth Intelligence AI'
+    info['CFBundleDisplayName']='Hugo Lie Detector'
     with plist.open('wb') as f:plistlib.dump(info,f)
 
 # Replace iOS template icon images with the Hugo Tech application icon.

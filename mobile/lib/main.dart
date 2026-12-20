@@ -10,9 +10,9 @@ class TruthApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) => MaterialApp(
     debugShowCheckedModeBanner: false,
-    title: 'Truth Intelligence AI',
-    theme: ThemeData(useMaterial3: true, colorSchemeSeed: const Color(0xff137b7c), brightness: Brightness.light),
-    darkTheme: ThemeData(useMaterial3: true, colorSchemeSeed: const Color(0xff137b7c), brightness: Brightness.dark),
+    title: 'Hugo Lie Detector',
+    theme: ThemeData(useMaterial3: true, colorSchemeSeed: const Color(0xff779ce0), brightness: Brightness.light),
+    darkTheme: ThemeData(useMaterial3: true, colorSchemeSeed: const Color(0xff779ce0), brightness: Brightness.dark),
     home: const Workspace(),
   );
 }
@@ -39,7 +39,7 @@ class _WorkspaceState extends State<Workspace> {
     home = uri;
     controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..setBackgroundColor(const Color(0xff10243a))
+      ..setBackgroundColor(const Color(0xff080e28))
       ..setNavigationDelegate(NavigationDelegate(
         onProgress: (value) { if (mounted) setState(() => progress = value); },
         onPageStarted: (_) { if (mounted) setState(() => error = null); },
@@ -72,7 +72,7 @@ class _WorkspaceState extends State<Workspace> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
-      title: const Text('Truth Intelligence AI', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 17)),
+      title: const Text('Hugo Lie Detector', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 17)),
       actions: [
         IconButton(tooltip: 'Reload', onPressed: controller == null ? null : reload, icon: const Icon(Icons.refresh)),
         IconButton(tooltip: 'Open browser for camera, files and exports', onPressed: home == null ? null : openBrowser, icon: const Icon(Icons.open_in_browser)),

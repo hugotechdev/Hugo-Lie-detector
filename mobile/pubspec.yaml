@@ -1,7 +1,7 @@
 name: truth_intelligence_ai
-description: Hugo Tech Truth Intelligence AI mobile workspace.
+description: Hugo Tech Hugo Lie Detector mobile workspace.
 publish_to: none
-version: 2.0.0+20
+version: 2.0.3+23
 environment:
   sdk: '>=3.5.0 <4.0.0'
 dependencies:

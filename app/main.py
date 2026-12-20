@@ -1,4 +1,4 @@
-"""Truth Intelligence AI — Hugo Tech, integrated workbench."""
+"""Hugo Lie Detector — Hugo Tech, integrated workbench."""
 import os,json,time,hmac,base64,secrets,hashlib,struct,re,threading
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -13,7 +13,7 @@ async def lifespan(app):
     S.init()
     with S.db() as d:knowledge.seed(d)
     yield
-app=FastAPI(title='TRUTH INTELLIGENCE AI',version='2.0.0',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(title='HUGO LIE DETECTOR',version='2.0.3',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 @app.middleware('http')
 async def headers(request,call_next):
     try: length=int(request.headers.get('content-length','0'))
@@ -148,7 +148,7 @@ def add_claim(d,cid,b):
 @app.get('/health')
 def health():
     with S.db() as d:d.one('SELECT 1 AS ok')
-    return {'status':'ok','version':'2.0.0'}
+    return {'status':'ok','version':'2.0.3'}
 @app.get('/')
 @app.get('/login')
 def home():return FileResponse(ROOT/'static'/'index.html')
@@ -192,7 +192,7 @@ def mfa_start(u=Depends(user)):
         r=d.one('SELECT mfa_secret FROM users WHERE id=?',(u['id'],))
         if r['mfa_secret']:error(409,'MFA is already enabled; ask an administrator to reset.')
         k='mfa:'+u['id'];d.run('DELETE FROM app_settings WHERE k=?',(k,));d.run('INSERT INTO app_settings(k,v) VALUES(?,?)',(k,S.encrypt(secret)))
-    return {'secret':secret,'account':u['username'],'issuer':'Truth Intelligence AI'}
+    return {'secret':secret,'account':u['username'],'issuer':'Hugo Lie Detector'}
 @app.post('/api/auth/mfa/confirm')
 def mfa_confirm(b:MFAIn,u=Depends(user)):
     limit('mfa:'+u['id'])
@@ -414,7 +414,7 @@ def report(cid:str,u=Depends(user)):
     return {'case':c,'claims':claims,'evidence':[{k:v for k,v in e.items() if k!='content'} for e in ev],'summary':{'claim_count':len(claims),'reviewed':b['counts']['supported']+b['counts']['contradicted'],'unverified':b['counts']['unverified']},'same_wording_pairs':b['repetitions'],'conflicts':b['conflicts'],'assessment':b['assessment'],'follow_up':b['next_steps'],'metrics':b['counts'],'analyses':analyses,'latest_analysis':latest}
 @app.get('/cases/{cid}/report.txt')
 def report_txt(cid:str,u=Depends(user)):
-    r=report(cid,u);lines=['TRUTH INTELLIGENCE AI | Hugo Tech',r['case']['title'],r['assessment'],'','STATEMENTS']
+    r=report(cid,u);lines=['HUGO LIE DETECTOR | Hugo Tech',r['case']['title'],r['assessment'],'','STATEMENTS']
     for c in r['claims']:lines.append(f"[{c['id']}] {c['text']} | {c['source']} | {c['review_status']}")
     lines.append('\nPOTENTIAL CONTRADICTIONS')
     for c in r['conflicts']:lines.append(', '.join(c['claim_ids'])+' | '+c['finding']+' | '+c['question'])
