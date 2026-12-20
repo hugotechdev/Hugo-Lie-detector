@@ -1,27 +1,32 @@
+"""SQLAlchemy-backed database support for PostgreSQL (Railway) and SQLite (local)."""
 import os
-import sqlite3
-from pathlib import Path
+from sqlalchemy import create_engine, Column, String, Text, ForeignKey
+from sqlalchemy.orm import declarative_base, sessionmaker
 
-DB_PATH = os.environ.get("TIA_DB_PATH", str(Path(__file__).resolve().parent.parent / "truth_ai.sqlite3"))
+url = os.getenv('DATABASE_URL', 'sqlite:///./truth_ai.sqlite3')
+if url.startswith('postgres://'):
+    url = 'postgresql+psycopg://' + url[len('postgres://'):]
+elif url.startswith('postgresql://'):
+    url = 'postgresql+psycopg://' + url[len('postgresql://'):]
+engine = create_engine(url, pool_pre_ping=True, connect_args={'check_same_thread': False} if url.startswith('sqlite:') else {})
+SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+Base = declarative_base()
 
+class Case(Base):
+    __tablename__ = 'cases'
+    id = Column(String(36), primary_key=True)
+    title = Column(String(150), nullable=False)
+    created_at = Column(String(40), nullable=False)
 
-def connect():
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    return conn
-
+class Claim(Base):
+    __tablename__ = 'claims'
+    id = Column(String(36), primary_key=True)
+    case_id = Column(String(36), ForeignKey('cases.id'), nullable=False, index=True)
+    text = Column(Text, nullable=False)
+    source = Column(String(300), nullable=False)
+    review_status = Column(String(30), nullable=False, default='unverified')
+    reviewed_reason = Column(Text, nullable=True)
+    created_at = Column(String(40), nullable=False)
 
 def init_db():
-    with connect() as conn:
-        conn.executescript("""
-        CREATE TABLE IF NOT EXISTS cases (
-            id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS claims (
-            id TEXT PRIMARY KEY, case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
-            text TEXT NOT NULL, source TEXT NOT NULL, review_status TEXT NOT NULL DEFAULT 'unverified',
-            reviewed_reason TEXT, created_at TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS claims_case_idx ON claims(case_id);
-        """)
+    Base.metadata.create_all(engine)
