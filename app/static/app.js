@@ -1,6 +1,6 @@
 'use strict';
 const $=id=>document.getElementById(id);
-let auth=null,csrf='',lang=localStorage.getItem('tia-language')||'sw',screen='dashboard',selected=null,cases=[],activeChat=null,activeInterview=null,activeResult=null,renderVersion=0,recorder=null,stream=null,recorded=null;
+let auth=null,csrf='',lang=localStorage.getItem('tia-language')||'sw',screen='dashboard',selected=null,cases=[],activeChat=null,activeInterview=null,activeResult=null,preferredFocus='all',renderVersion=0,recorder=null,stream=null,recorded=null;
 const L=(en,sw)=>lang==='sw'?sw:en;
 const nav=[['dashboard','⌂','Dashboard','Dashibodi'],['chat','◉','AI Assistant','Msaidizi wa AI'],['cases','▱','Investigations','Uchunguzi'],['interviews','▤','Interviews','Mahojiano'],['evidence','▧','Evidence','Ushahidi'],['analysis','✦','AI Brain','Akili ya AI'],['reports','▣','Reports','Ripoti'],['knowledge','▥','Knowledge','Maarifa'],['account','⚙','Account','Akaunti'],['admin','⌘','Administration','Usimamizi']];
 const titleFor=v=>{const n=nav.find(x=>x[0]===v);return n?L(n[2],n[3]):v};
@@ -37,19 +37,44 @@ function readonly(){return auth?.role==='viewer'}
 function writeBtn(text,fn,cls='outline'){return readonly()?null:btn(text,fn,cls)}
 function showLogin(){stopRecording();if('speechSynthesis' in window)speechSynthesis.cancel();auth=null;csrf='';selected=null;activeResult=null;activeChat=null;activeInterview=null;cases=[];renderVersion++;$('login').hidden=false;$('workspace').hidden=true;$('view').replaceChildren();$('loginForm').reset();closeModal();translateLogin()}
 function translateLogin(){document.documentElement.lang=lang;$('loginHeading').textContent=L('Welcome back','Karibu tena');$('loginSub').textContent=L('Sign in to your private workspace.','Ingia kwenye akaunti yako.');$('userLabel').textContent=L('Username','Jina la mtumiaji');$('passLabel').textContent=L('Password','Nenosiri');$('otpLabel').textContent=L('Authenticator code (if enabled)','Authenticator code (ikiwa imewashwa)');$('signIn').textContent=L('Sign in','Ingia')}
-async function start(){auth=await api('/api/auth/me');csrf=auth.csrf;lang=auth.language||lang;localStorage.setItem('tia-language',lang);$('login').hidden=true;$('workspace').hidden=false;$('userName').textContent=auth.username;$('userRole').textContent=auth.role;await refreshCases();screen='dashboard';render()}
+async function start(){auth=await api('/api/auth/me');csrf=auth.csrf;lang=auth.language||lang;localStorage.setItem('tia-language',lang);$('login').hidden=true;$('workspace').hidden=false;$('userName').textContent=auth.username;$('topUser').textContent=auth.username.toUpperCase();$('userRole').textContent=auth.role;await refreshCases();screen='dashboard';render()}
 async function refreshCases(){cases=await api('/cases');if(selected&&!cases.some(c=>c.id===selected)){selected=null;activeResult=null} }
 function navButton(n,mobile=false){const b=btn('',()=>go(n[0]),mobile?'':'nav-item');add(b,h('span',n[1],'nav-icon'),h('span',L(n[2],n[3])));if(screen===n[0])b.classList.add('active');b.setAttribute('aria-current',screen===n[0]?'page':'false');return b}
-function navigation(){const n=$('navigation');n.replaceChildren();n.append(h('div',L('Workspace','Sehemu ya kazi'),'nav-group'));for(const item of nav.slice(0,8))n.append(navButton(item));n.append(h('div',L('System','Mfumo'),'nav-group'));n.append(navButton(nav[8]));if(auth.role==='admin')n.append(navButton(nav[9]));$('bottomNav').replaceChildren(...[nav[0],nav[1],nav[2],nav[6]].map(x=>navButton(x,true)));$('breadcrumb').textContent=titleFor(screen);$('logout').textContent=L('Log out','Ondoka');$('language').textContent=lang==='sw'?'SW / EN':'EN / SW';document.documentElement.lang=lang}
+function navigation(){const n=$('navigation');n.replaceChildren();n.append(h('div',L('Workspace','Sehemu ya kazi'),'nav-group'));for(const item of nav.slice(0,8))n.append(navButton(item));n.append(h('div',L('System','Mfumo'),'nav-group'));n.append(navButton(nav[8]));if(auth.role==='admin')n.append(navButton(nav[9]));$('bottomNav').replaceChildren(...[nav[0],nav[1],nav[2],nav[6]].map(x=>navButton(x,true)));$('breadcrumb').textContent=screen==='dashboard'?'INTELLIGENCE WORKSPACE':titleFor(screen);$('logout').textContent=L('Log out','Ondoka');$('language').textContent=lang==='sw'?'SW / EN':'EN / SW';document.documentElement.lang=lang}
 function go(v){stopRecording();if('speechSynthesis' in window)speechSynthesis.cancel();screen=v;$('sidebar').classList.remove('open');render();window.scrollTo(0,0)}
 async function render(){if(!auth)return;const version=++renderVersion;navigation();$('view').replaceChildren(empty(L('Loading…','Inapakia…')));try{const content=await views[screen]();if(version===renderVersion&&auth)$('view').replaceChildren(...(Array.isArray(content)?content:[content]).filter(Boolean))}catch(e){if(version===renderVersion&&auth)$('view').replaceChildren(notice(e.message))}}
 async function newCase(){modal(L('New investigation','Uchunguzi mpya'),form([field('title',L('Case title','Jina la kesi'),'text',{required:true,max:150}),field('description',L('Description','Maelezo'),'textarea',{max:2500})],L('Create case','Unda kesi'),async data=>{const c=await api('/cases','POST',data);await refreshCases();selected=c.id;activeResult=null;closeModal();go('cases');toast(L('Case created','Kesi imeundwa'))}))}
 function changeCase(c){selected=c.id;activeResult=null;activeInterview=null;go('cases')}
-const tools=[['analysis','✦','AI Brain','Akili ya AI','Specialist analysis','Uchambuzi wa vitengo'],['interviews','▤','Interview workspace','Mahojiano','Questions, answers and recordings','Maswali, majibu na rekodi'],['evidence','▧','Evidence library','Maktaba ya ushahidi','Files and source review','Faili na uhakiki wa vyanzo']];
-function toolCard(x){const b=btn('',()=>go(x[0]),'tool-card');add(b,h('span',x[1],'nav-icon'),h('h3',L(x[2],x[3])),p(L(x[4],x[5])));return b}
+const classicTools=[
+ ['investigation','⌕','Investigation Analysis','Cases, statements and comparison of sources.','Kesi, kauli na ulinganifu wa vyanzo.'],
+ ['psychology','◉','Psychological Insights','Communication analysis and self-reported feelings.','Uchanganuzi wa mawasiliano na hisia zilizoelezwa.'],
+ ['spiritual','✧','Spiritual Reflection','Values, philosophy and self-awareness.','Maadili, falsafa na kujitambua.']
+];
+function classicTool(x){
+ const b=btn('',()=>{preferredFocus=x[0];activeResult=null;go(x[0]==='investigation'?'cases':'analysis')},'tool-card classic-tool');
+ add(b,h('span',x[1],'classic-tool-icon'),h('h2',x[2]),p(L(x[3],x[4])));return b;
+}
+function selectDashboardCase(c){selected=c.id;activeResult=null;activeInterview=null;render()}
 async function dashboard(){
- const count=cases.filter(c=>c.state==='open').length;
- return [box('hero',box('stack-tight',h('h1',L('Intelligence workspace','Sehemu ya uchambuzi')),p(L('Review facts, organize evidence, and explore alternative explanations.','Hakiki taarifa, panga ushahidi na tafakari maelezo mbadala.'))),writeBtn('+ '+L('New investigation','Uchunguzi mpya'),newCase,'primary')),box('metrics',metric(L('Open cases','Kesi wazi'),count),metric(L('All cases','Kesi zote'),cases.length),metric(L('Specialist modules','Vitengo vya AI'),10)),box('three',tools.map(toolCard)),box('two',panel(L('Recent cases','Kesi za karibuni'),cases.length?box('stack',cases.slice(0,6).map(c=>listItem(c.title,c.created_at.slice(0,10),c.description||'',[btn(L('Open','Fungua'),()=>changeCase(c))]))):empty(L('No cases yet.','Hakuna kesi bado.'))),panel(L('Ask Truth AI','Uliza Truth AI'),p(L('Explore knowledge and ask evidence-based questions.','Tafuta maarifa na uliza maswali yanayozingatia ushahidi.')),btn(L('Open AI Assistant','Fungua msaidizi'),()=>go('chat'),'primary'),notice(L('No automated lie, guilt, or mental-state determination.','Hakuna hitimisho la moja kwa moja kuhusu uongo, hatia au hali ya akili.'))))];
+ const selectedCase=cases.find(c=>c.id===selected);
+ let details=box('stack',p(L('Select or create a case to continue.','Chagua au unda kesi kuendelea.'),'muted'));
+ if(selectedCase){
+  const cid=selectedCase.id;const r=await api('/cases/'+cid+'/report');
+  details=box('stack',h('h3',r.case.title),p(r.case.description||L('No description.','Hakuna maelezo.'),'muted'),
+    box('row',tag(r.case.state,'ok')),
+    box('metrics classic-mini-metrics',metric(L('Statements','Kauli'),r.metrics.statements),metric(L('Evidence','Ushahidi'),r.metrics.evidence),metric(L('Potential conflicts','Tofauti'),r.metrics.potential_conflicts)),
+    box('row',btn(L('Open case','Fungua kesi'),()=>changeCase(selectedCase),'primary'),btn(L('AI Analysis','Uchambuzi wa AI'),()=>{preferredFocus='all';activeResult=null;go('analysis')}),btn(L('View report','Tazama ripoti'),()=>go('reports'))));
+ }
+ const quickForm=readonly()?null:form([field('title',L('Create new case','Unda kesi mpya'),'text',{required:true,max:150,placeholder:L('Case title','Jina la kesi')})],'+ '+L('Create Case','Unda Kesi'),async data=>{
+  const c=await api('/cases','POST',{title:data.title,description:''});await refreshCases();selected=c.id;activeResult=null;activeInterview=null;toast(L('Case created','Kesi imeundwa'));render();
+ });
+ if(quickForm)quickForm.classList.add('classic-case-form');
+ const caseList=cases.length?box('stack classic-case-list',cases.slice(0,7).map(c=>listItem(c.title,c.created_at.slice(0,10),c.description||'',[btn(L('Select','Chagua'),()=>selectDashboardCase(c),c.id===selected?'primary':'outline')]))):p(L('No cases yet.','Hakuna kesi bado.'),'classic-empty');
+ return [
+  box('hero classic-hero',box('stack-tight',h('h1','Welcome to Truth Intelligence AI'),p(L('Analyze statements and sources of information. Human review is essential; no test can establish lying.','Chambua kauli na vyanzo vya taarifa. Hakuna kipimo cha kuthibitisha uongo, na maamuzi ni ya binadamu.')))),
+  box('three classic-tools',classicTools.map(classicTool)),
+  box('two classic-case-grid',panel('Recent Cases',quickForm,caseList),panel('Case Details',details))
+ ];
 }
 async function shareModal(cid){
  const rows=await api('/cases/'+cid+'/access');
@@ -110,7 +135,7 @@ function analysisResult(r){
 async function analysis(){
  const hdr=heading(titleFor('analysis'),L('Evidence-first analysis across specialist modules.','Uchambuzi wa ushahidi kwa vitengo maalumu.'),[selectCase()]);
  if(!selected)return [hdr,needCase()];const cid=selected;const c=await api('/cases/'+cid+'/consents');const history=await api('/cases/'+cid+'/analyses');
- const action=readonly()?null:form([field('focus',L('Analysis mode','Aina ya uchambuzi'),'select',{options:[['all',L('All specialist modules','Vitengo vyote')],['investigation','Investigation'],['psychology','Psychology'],['spiritual','Spiritual reflection'],['reasoning','Reasoning'],['research','Research'],['interview','Interview']]}),field('external',L('Request external AI (requires recorded consent)','Tumia AI ya nje (ridhaa inahitajika)'),'checkbox',{value:false})],L('Run analysis','Fanya uchambuzi'),async data=>{if(data.external&&!c.external_ai)throw Error(L('Record external AI consent in Evidence.','Hifadhi ridhaa ya AI ya nje kwenye Ushahidi.'));const r=await api('/cases/'+cid+'/analyse','POST',{...data,language:lang});if(selected!==cid||screen!=='analysis')return;activeResult=r;render()});
+ const action=readonly()?null:form([field('focus',L('Analysis mode','Aina ya uchambuzi'),'select',{options:[['all',L('All specialist modules','Vitengo vyote')],['investigation','Investigation'],['psychology','Psychology'],['spiritual','Spiritual reflection'],['reasoning','Reasoning'],['research','Research'],['interview','Interview']],value:preferredFocus}),field('external',L('Request external AI (requires recorded consent)','Tumia AI ya nje (ridhaa inahitajika)'),'checkbox',{value:false})],L('Run analysis','Fanya uchambuzi'),async data=>{if(data.external&&!c.external_ai)throw Error(L('Record external AI consent in Evidence.','Hifadhi ridhaa ya AI ya nje kwenye Ushahidi.'));const r=await api('/cases/'+cid+'/analyse','POST',{...data,language:lang});if(selected!==cid||screen!=='analysis')return;activeResult=r;render()});
  const hist=panel(L('Analysis history','Historia ya uchambuzi'),history.length?history.map(x=>listItem(x.kind,x.created_at.slice(0,19),x.result.engine_version||'Legacy analysis',[btn(L('Open','Fungua'),()=>{if(x.result.engine_version){activeResult=x.result;render()}else modal(L('Legacy report','Ripoti ya awali'),p(JSON.stringify(x.result,null,2),'result-text'))})])):empty(L('No analysis yet.','Hakuna uchambuzi bado.')));
  return [hdr,box('two',panel(L('Central Intelligence Brain','Akili kuu ya mfumo'),action||muted(L('Read-only account','Akaunti ya kusoma tu')),tag(c.external_ai?L('External consent recorded','Ridhaa ya nje ipo'):L('Local processing only','Uchambuzi wa ndani tu'),c.external_ai?'ok':'warn'),muted(L('Local rules and retrieval work without an API key. The model is optional.','Sheria za ndani na retrieval hufanya kazi bila API key. Model ya nje ni hiari.'))),hist),activeResult?analysisResult(activeResult):null].filter(Boolean)
 }
@@ -184,7 +209,7 @@ const views={dashboard,chat,cases:investigations,interviews,evidence:evidenceVie
 async function switchLanguage(){stopRecording();lang=lang==='sw'?'en':'sw';localStorage.setItem('tia-language',lang);if(auth){await api('/api/auth/language','POST',{language:lang});render()}else translateLogin()}
 $('loginForm').addEventListener('submit',e=>{e.preventDefault();act(async()=>{const data=Object.fromEntries(new FormData(e.currentTarget));await api('/api/auth/login','POST',data);await start()},$('signIn'))});
 $('loginLanguage').onclick=()=>switchLanguage();$('language').onclick=()=>act(switchLanguage);$('logout').onclick=()=>act(async()=>{await api('/api/auth/logout','POST',{});showLogin()});$('menu').onclick=()=>$('sidebar').classList.toggle('open');$('closeDialog').onclick=closeModal;
-document.documentElement.dataset.theme=localStorage.getItem('tia-theme')||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light');
+document.documentElement.dataset.theme=localStorage.getItem('tia-theme')||'dark';
 window.addEventListener('offline',()=>{$('connection').textContent='● Offline';toast(L('Server connection lost. Private data is not cached.','Muunganisho umekatika. Data binafsi haihifadhiwi kwenye cache.'),true)});window.addEventListener('online',()=>{$('connection').textContent='● Online'});window.addEventListener('pagehide',stopRecording);
 if('serviceWorker'in navigator)navigator.serviceWorker.register('/assets/sw.js',{scope:'/'}).catch(()=>{});
 start().catch(()=>showLogin());

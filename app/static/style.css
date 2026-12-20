@@ -6,3 +6,50 @@
 @media(max-width:370px){.metrics{grid-template-columns:1fr 1fr}.three{grid-template-columns:1fr}.top-actions #logout{font-size:0}.top-actions #logout::after{content:"↗";font-size:16px}.view{padding:10px}.row{gap:6px}}
 @media print{.sidebar,.topbar,.bottom-nav,button,.footer,#notifications,dialog{display:none!important}.workspace{display:block}.view{padding:0}.panel{box-shadow:none;break-inside:avoid}body{background:#fff;color:#111}}
 .video-frame{display:block;width:100%;height:auto;border-radius:8px;max-width:384px}.stack-tight{display:grid;gap:7px}
+
+
+/* Classic Hugo Tech interface restoration — v2.0.1. Backend and all V2 screens retained. */
+:root[data-theme=dark]{
+ --bg:#0b1020;--surface:#121c33;--surface2:#0d172e;--ink:#f3f6ff;--muted:#aebfdf;
+ --line:#2b3d60;--teal:#80deef;--teal2:#17364b;--warn:#edca82;--warning:#3d3020;--danger:#ff9ca9;
+ --shadow:none;--radius:16px;
+}
+:root[data-theme=light]{--bg:#f1f3fa;--surface:#fff;--surface2:#edf0f8;--line:#d9e1f1;--ink:#17223d;--muted:#536789;--teal:#246489;--teal2:#e4f1fb;--shadow:0 3px 14px #18264e0a}
+.workspace{grid-template-columns:230px minmax(0,1fr)}
+.sidebar{background:#0d162b;border-right:1px solid #283958;padding:27px 17px 18px;gap:18px;scrollbar-width:thin;scrollbar-color:#30456a #0d162b}
+.sidebar .brand{padding:5px 1px 8px;display:block}
+.classic-wordmark{color:#f6f8ff;font-size:23px;line-height:1.05;font-weight:800;letter-spacing:.2px}
+.classic-wordmark strong{color:#82e0f2;font-size:20px;letter-spacing:.15px;display:block;margin-top:4px;white-space:nowrap}
+.classic-wordmark span{font-size:9px;color:#a7bce5;letter-spacing:1.8px;margin-top:9px;display:block}
+.auth-brand .classic-wordmark{font-size:29px}.auth-brand .classic-wordmark strong{font-size:25px}
+.sidebar nav{gap:3px}.nav-group{padding:10px 9px 4px;color:#8296bd}
+.nav-item{padding:9px 12px;border-radius:12px;gap:10px;color:#c0cce4;font-weight:500;min-height:42px}
+.nav-item.active{background:#283e84;color:#fff;box-shadow:none}.nav-item:hover{background:#23376b}.nav-icon{font-size:17px}
+.sidebar-footer{border-color:#293b59;margin-top:auto}.avatar{background:#253c72;color:#add9f4}
+.topbar{height:70px;background:var(--bg);border-bottom:0;padding:0 30px;position:sticky}
+.breadcrumb{font-size:14px;font-weight:750;letter-spacing:.1px}.user-badge{display:inline-block;padding:8px 11px;border:1px solid var(--line);border-radius:22px;color:var(--muted);font-size:11px;font-weight:500}
+.topbar #logout{background:#263b72;color:#fff;border-color:#31487e}.topbar #language{background:var(--surface2)}
+.view{max-width:1700px;padding:18px 30px 24px;gap:18px}
+.hero.classic-hero{min-height:168px;border:1px solid #344b77;border-radius:20px;background:linear-gradient(105deg,#223a75 0%,#20234e 55%,#103e50 100%);padding:32px 30px;color:#f7f8ff;align-items:center}
+.classic-hero h1{font-weight:750;font-size:clamp(26px,3.2vw,39px);letter-spacing:-.65px}
+.classic-hero p{max-width:920px;margin-top:12px;color:#bdd1ed;font-size:15px}
+.classic-tools{grid-template-columns:repeat(3,minmax(0,1fr));gap:15px}
+.classic-tool{min-height:164px;padding:23px 21px;border-radius:17px;align-content:center;gap:12px;background:var(--surface);box-shadow:none}
+.classic-tool:hover{border-color:#7191d0;background:var(--surface2)}
+.classic-tool-icon{font-size:29px;line-height:1.05;color:var(--teal);display:block}
+.classic-tool h2{font-size:19px;font-weight:750;line-height:1.3}
+.classic-tool p{font-size:13px;color:var(--muted)}
+.classic-case-grid{grid-template-columns:.96fr 1.04fr;gap:17px;align-items:stretch}
+.classic-case-grid>.panel{min-height:280px;padding:23px 20px;border-radius:17px;gap:18px}
+.classic-case-grid h2{font-size:21px;letter-spacing:-.2px;font-weight:750}
+.classic-case-form{gap:12px;justify-items:start}.classic-case-form>label{width:100%}.classic-case-form input{min-height:44px}.classic-case-form button{width:auto;justify-self:start;min-height:43px}
+.classic-empty{margin-top:28px;color:var(--ink);font-size:14px}
+.classic-case-list{gap:4px}.classic-mini-metrics{gap:6px}.classic-mini-metrics .metric strong{font-size:22px}
+.primary{background:#6951c9;color:#fff;border-color:#7358d4}.primary:hover{background:#5842b3}.outline:hover{border-color:#7293dc}
+.panel,.metric,.tool-card{border-color:var(--line)}.module h3{color:var(--teal)}
+input,select,textarea{background:var(--surface2);border-color:var(--line)}.auth-brand{background:linear-gradient(150deg,#101a32,#222652,#164653)}
+:root[data-theme=dark] .auth-form{background:#0d162b}
+.status-chip{background:var(--teal2);color:var(--teal)}.bottom-nav button.active{color:var(--teal)}.bubble.user{background:var(--teal2)}
+@media(max-width:1080px){.workspace{grid-template-columns:200px minmax(0,1fr)}.sidebar{padding:20px 12px}.classic-wordmark{font-size:21px}.classic-wordmark strong{font-size:17px}.topbar{padding:0 21px}.view{padding:18px 21px}.classic-case-grid{grid-template-columns:1fr}.classic-tool{padding:17px;min-height:145px}.classic-tool h2{font-size:16px}}
+@media(max-width:720px){.workspace{display:block}.sidebar{width:min(265px,85vw)}.sidebar .classic-wordmark strong{font-size:20px}.topbar{height:60px;padding:0 11px}.top-actions{gap:5px}.user-badge{display:none}.breadcrumb{font-size:11px;letter-spacing:0}.view{padding:13px;gap:12px}.hero.classic-hero{min-height:0;padding:21px 17px;border-radius:13px}.classic-hero h1{font-size:26px;line-height:1.17}.classic-hero p{font-size:13px;margin-top:7px}.classic-tools{grid-template-columns:1fr;gap:9px}.classic-tool{min-height:0;padding:15px;grid-template-columns:34px minmax(0,1fr);column-gap:9px;row-gap:5px;border-radius:11px}.classic-tool-icon{grid-row:1 / 3;font-size:25px;align-self:center}.classic-tool h2{font-size:16px}.classic-tool p{grid-column:2;font-size:12px}.classic-case-grid{gap:11px}.classic-case-grid>.panel{min-height:170px;padding:16px;border-radius:12px}.classic-case-grid h2{font-size:19px}.classic-empty{margin-top:12px}.classic-case-form button{min-height:40px}.auth-brand .classic-wordmark{font-size:24px}.auth-brand .classic-wordmark strong{font-size:20px}}
+@media(max-width:370px){.breadcrumb{font-size:9px}.classic-mini-metrics{grid-template-columns:1fr 1fr}}
