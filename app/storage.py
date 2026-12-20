@@ -1,56 +1,101 @@
-"""SQLAlchemy domain models; compatible with v0.3 cases and claims tables."""
-import os
-from sqlalchemy import create_engine, Column, String, Text, ForeignKey, Integer
-from sqlalchemy.orm import declarative_base, sessionmaker
+"""SQLite local development and optional PostgreSQL deployment, with additive v1 migration."""
+import os, sqlite3, hashlib, secrets, contextlib, datetime, json, base64
+from pathlib import Path
+from cryptography.fernet import Fernet, InvalidToken
 
-url = os.environ.get('DATABASE_URL', 'sqlite:///./truth_ai.sqlite3')
-if url.startswith('postgres://'):
-    url = 'postgresql+psycopg://' + url[len('postgres://'):]
-elif url.startswith('postgresql://'):
-    url = 'postgresql+psycopg://' + url[len('postgresql://'):]
-engine = create_engine(url, pool_pre_ping=True, connect_args={'check_same_thread': False} if url.startswith('sqlite:') else {})
-SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
-Base = declarative_base()
+URL=os.getenv('DATABASE_URL','sqlite:///./truth_ai.sqlite3')
+POSTGRES=URL.startswith(('postgres://','postgresql://','postgresql+psycopg://'))
+def now(): return datetime.datetime.now(datetime.timezone.utc).isoformat()
+def uid(): return secrets.token_hex(16)
+def digest(x): return hashlib.sha256(x.encode() if isinstance(x,str) else x).hexdigest()
+def setting(name,default=''): return os.getenv(name,default)
+def cipher():
+    secret=setting('DATA_ENCRYPTION_KEY') or setting('SESSION_SECRET')
+    if len(secret)<32: raise RuntimeError('Configure DATA_ENCRYPTION_KEY or SESSION_SECRET (32+ characters)')
+    return Fernet(base64.urlsafe_b64encode(hashlib.sha256(secret.encode()).digest()))
+def encrypt(x):
+    if isinstance(x,str): x=x.encode()
+    return 'enc:'+cipher().encrypt(x).decode()
+def decrypt(x):
+    if not x: return ''
+    return cipher().decrypt(x[4:].encode()).decode() if x.startswith('enc:') else x
+def decrypt_bytes(x): return cipher().decrypt(x[4:].encode()) if x and x.startswith('enc:') else b''
+def password_hash(password):
+    salt=secrets.token_hex(16); key=hashlib.scrypt(password.encode(),salt=bytes.fromhex(salt),n=16384,r=8,p=1,dklen=32)
+    return salt+':'+key.hex()
+def password_ok(password,stored):
+    import hmac
+    try:
+        salt,key=stored.split(':')
+        return hmac.compare_digest(hashlib.scrypt(password.encode(),salt=bytes.fromhex(salt),n=16384,r=8,p=1,dklen=32).hex(),key)
+    except (ValueError,TypeError): return False
 
-class Case(Base):
-    __tablename__ = 'cases'
-    id = Column(String(36), primary_key=True)
-    title = Column(String(150), nullable=False)
-    created_at = Column(String(40), nullable=False)
+class DB:
+    def __init__(self,conn): self.c=conn
+    def run(self,sql,args=()):
+        if POSTGRES: sql=sql.replace('?','%s')
+        return self.c.execute(sql,args)
+    def one(self,sql,args=()):
+        r=self.run(sql,args).fetchone(); return dict(r) if r else None
+    def all(self,sql,args=()): return [dict(r) for r in self.run(sql,args).fetchall()]
+    def cols(self,t):
+        if POSTGRES: return {r['column_name'] for r in self.all('SELECT column_name FROM information_schema.columns WHERE table_name=? AND table_schema=current_schema()',(t,))}
+        return {r['name'] for r in self.all('PRAGMA table_info('+t+')')}
+@contextlib.contextmanager
+def db():
+    if POSTGRES:
+        import psycopg
+        from psycopg.rows import dict_row
+        u=URL.replace('postgresql+psycopg://','postgresql://').replace('postgres://','postgresql://')
+        c=psycopg.connect(u,row_factory=dict_row)
+    else:
+        p=URL.removeprefix('sqlite:///'); c=sqlite3.connect(p,timeout=20); c.row_factory=sqlite3.Row
+        c.execute('PRAGMA foreign_keys=ON'); c.execute('PRAGMA busy_timeout=10000')
+    try:
+        yield DB(c); c.commit()
+    except BaseException:
+        c.rollback(); raise
+    finally: c.close()
 
-class Claim(Base):
-    __tablename__ = 'claims'
-    id = Column(String(36), primary_key=True)
-    case_id = Column(String(36), ForeignKey('cases.id'), nullable=False, index=True)
-    text = Column(Text, nullable=False)
-    source = Column(String(300), nullable=False)
-    review_status = Column(String(30), nullable=False, default='unverified')
-    reviewed_reason = Column(Text, nullable=True)
-    created_at = Column(String(40), nullable=False)
-
-class Evidence(Base):
-    __tablename__ = 'tia_evidence'
-    id = Column(String(36), primary_key=True)
-    case_id = Column(String(36), ForeignKey('cases.id'), nullable=False, index=True)
-    filename = Column(String(200), nullable=False)
-    content = Column(Text, nullable=False)
-    sha256 = Column(String(64), nullable=False)
-    created_at = Column(String(40), nullable=False)
-
-class Analysis(Base):
-    __tablename__ = 'tia_analyses'
-    id = Column(String(36), primary_key=True)
-    case_id = Column(String(36), ForeignKey('cases.id'), nullable=False, index=True)
-    kind = Column(String(32), nullable=False)
-    result = Column(Text, nullable=False)
-    created_at = Column(String(40), nullable=False)
-
-class Audit(Base):
-    __tablename__ = 'tia_audit'
-    id = Column(String(36), primary_key=True)
-    action = Column(String(60), nullable=False)
-    subject = Column(String(36), nullable=True)
-    created_at = Column(String(40), nullable=False)
-
-def init_db():
-    Base.metadata.create_all(engine)
+SCHEMA=[
+"""CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL, language TEXT NOT NULL DEFAULT 'sw', active INTEGER NOT NULL DEFAULT 1, mfa_secret TEXT, created_at TEXT NOT NULL)""",
+"""CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,csrf TEXT NOT NULL,expires BIGINT NOT NULL,created_at TEXT NOT NULL)""",
+"""CREATE TABLE IF NOT EXISTS cases(id TEXT PRIMARY KEY,title TEXT NOT NULL,created_at TEXT NOT NULL,owner_id TEXT REFERENCES users(id),description TEXT DEFAULT '',state TEXT DEFAULT 'open')""",
+"""CREATE TABLE IF NOT EXISTS case_access(case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,created_at TEXT NOT NULL,PRIMARY KEY(case_id,user_id))""",
+"""CREATE TABLE IF NOT EXISTS claims(id TEXT PRIMARY KEY,case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,text TEXT NOT NULL,source TEXT NOT NULL,review_status TEXT NOT NULL DEFAULT 'unverified',reviewed_reason TEXT,created_at TEXT NOT NULL,speaker TEXT DEFAULT '',event_date TEXT DEFAULT '')""",
+"""CREATE TABLE IF NOT EXISTS tia_evidence(id TEXT PRIMARY KEY,case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,filename TEXT NOT NULL,content TEXT NOT NULL,sha256 TEXT NOT NULL,created_at TEXT NOT NULL,mime TEXT DEFAULT 'text/plain',raw TEXT DEFAULT '',status TEXT DEFAULT 'unverified',review_reason TEXT DEFAULT '',extraction TEXT DEFAULT 'text')""",
+"""CREATE TABLE IF NOT EXISTS tia_analyses(id TEXT PRIMARY KEY,case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,kind TEXT NOT NULL,result TEXT NOT NULL,created_at TEXT NOT NULL)""",
+"""CREATE TABLE IF NOT EXISTS tia_audit(id TEXT PRIMARY KEY,action TEXT NOT NULL,subject TEXT,created_at TEXT NOT NULL,actor TEXT,detail TEXT DEFAULT '')""",
+"""CREATE TABLE IF NOT EXISTS consents(id TEXT PRIMARY KEY,case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,actor TEXT NOT NULL,scope TEXT NOT NULL,granted INTEGER NOT NULL,statement TEXT NOT NULL,created_at TEXT NOT NULL)""",
+"""CREATE TABLE IF NOT EXISTS interviews(id TEXT PRIMARY KEY,case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,title TEXT NOT NULL,created_at TEXT NOT NULL)""",
+"""CREATE TABLE IF NOT EXISTS turns(id TEXT PRIMARY KEY,interview_id TEXT NOT NULL REFERENCES interviews(id) ON DELETE CASCADE,question TEXT NOT NULL,answer TEXT NOT NULL,claim_id TEXT,created_at TEXT NOT NULL)""",
+"""CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,case_id TEXT REFERENCES cases(id) ON DELETE CASCADE,title TEXT NOT NULL,created_at TEXT NOT NULL)""",
+"""CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,role TEXT NOT NULL,text TEXT NOT NULL,created_at TEXT NOT NULL)""",
+"""CREATE TABLE IF NOT EXISTS knowledge_sources(id TEXT PRIMARY KEY,title TEXT NOT NULL,domain TEXT NOT NULL,reference TEXT NOT NULL,license TEXT NOT NULL,status TEXT NOT NULL,version INTEGER NOT NULL,content TEXT NOT NULL,created_at TEXT NOT NULL)""",
+"""CREATE TABLE IF NOT EXISTS knowledge_versions(id TEXT PRIMARY KEY,source_id TEXT NOT NULL REFERENCES knowledge_sources(id) ON DELETE CASCADE,version INTEGER NOT NULL,snapshot TEXT NOT NULL,created_at TEXT NOT NULL)""",
+"""CREATE TABLE IF NOT EXISTS knowledge_chunks(id TEXT PRIMARY KEY,source_id TEXT NOT NULL REFERENCES knowledge_sources(id) ON DELETE CASCADE,ordinal INTEGER NOT NULL,content TEXT NOT NULL)""",
+"""CREATE TABLE IF NOT EXISTS evaluation_runs(id TEXT PRIMARY KEY,actor TEXT NOT NULL,result TEXT NOT NULL,created_at TEXT NOT NULL)""",
+"""CREATE TABLE IF NOT EXISTS app_settings(k TEXT PRIMARY KEY,v TEXT NOT NULL)""",
+]
+ADD={'cases':{'owner_id':'TEXT','description':"TEXT DEFAULT ''",'state':"TEXT DEFAULT 'open'"},
+'claims':{'speaker':"TEXT DEFAULT ''",'event_date':"TEXT DEFAULT ''"},
+'tia_evidence':{'mime':"TEXT DEFAULT 'text/plain'",'raw':"TEXT DEFAULT ''",'status':"TEXT DEFAULT 'unverified'",'review_reason':"TEXT DEFAULT ''",'extraction':"TEXT DEFAULT 'text'"},
+'tia_audit':{'actor':'TEXT','detail':"TEXT DEFAULT ''"}}
+def init():
+    with db() as d:
+        for sql in SCHEMA: d.run(sql)
+        for t,cols in ADD.items():
+            existing=d.cols(t)
+            for col,typ in cols.items():
+                if col not in existing:d.run(f'ALTER TABLE {t} ADD COLUMN {col} {typ}')
+        for t,col in [('cases','owner_id'),('claims','case_id'),('tia_evidence','case_id'),('tia_analyses','case_id'),('messages','chat_id'),('knowledge_chunks','source_id'),('consents','case_id'),('sessions','user_id')]:
+            d.run(f'CREATE INDEX IF NOT EXISTS idx_{t}_{col} ON {t}({col})')
+        username=setting('ADMIN_USERNAME').strip().lower(); password=setting('ADMIN_PASSWORD')
+        if username and password and not d.one('SELECT id FROM users WHERE username=?',(username,)):
+            if len(password)<12 or len(setting('SESSION_SECRET'))<32: raise RuntimeError('Admin password requires 12+ and SESSION_SECRET 32+ characters')
+            i=uid(); d.run('INSERT INTO users(id,username,password_hash,role,created_at) VALUES(?,?,?,?,?)',(i,username,password_hash(password),'admin',now()))
+        admin=d.one('SELECT id FROM users WHERE role=? ORDER BY created_at LIMIT 1',('admin',))
+        if admin: d.run('UPDATE cases SET owner_id=? WHERE owner_id IS NULL',(admin['id'],))
+        d.run('DELETE FROM sessions WHERE expires<?',(int(datetime.datetime.now().timestamp()),))
+def log(d,actor,action,subject=None,detail=''):
+    d.run('INSERT INTO tia_audit(id,action,subject,actor,detail,created_at) VALUES(?,?,?,?,?,?)',(uid(),action,subject,actor,detail[:1000],now()))

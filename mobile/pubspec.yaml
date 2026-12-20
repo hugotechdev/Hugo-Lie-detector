@@ -1,0 +1,17 @@
+name: truth_intelligence_ai
+description: Hugo Tech Truth Intelligence AI mobile workspace.
+publish_to: none
+version: 2.0.0+20
+environment:
+  sdk: '>=3.5.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  webview_flutter: ^4.10.0
+  url_launcher: ^6.3.1
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+flutter:
+  uses-material-design: true

@@ -1,0 +1,53 @@
+// Basic DOM-construction smoke test against an isolated local API.
+// Not a graphical browser or full interaction test.
+import fs from 'node:fs';
+import vm from 'node:vm';
+import assert from 'node:assert/strict';
+const base=process.env.TIA_TEST_URL||'http://127.0.0.1:8766';
+class Node {
+ constructor(tag='div',text=''){this.tagName=tag;this.children=[];this._text=String(text);this.dataset={};this.attributes={};this.className='';this.hidden=false;this.events={};this.classList={add:n=>{this.className+=' '+n},remove:n=>{this.className=this.className.replace(n,'')}}}
+ set textContent(x){this._text=String(x);this.children=[]}
+ get textContent(){return this._text+this.children.map(x=>x.textContent).join(' ')}
+ append(...nodes){for(const n of nodes){if(n instanceof Node)this.children.push(n);else if(typeof n==='string')this.children.push(new Node('#text',n));else throw Error('Invalid element child '+String(n))}}
+ replaceChildren(...nodes){this._text='';this.children=[];this.append(...nodes)}
+ get firstChild(){return this.children[0]}
+ addEventListener(name,fn){this.events[name]=fn}
+ setAttribute(k,v){this.attributes[k]=v}
+ querySelector(tag){for(const c of this.children){if(c.tagName===tag)return c;const nested=c.querySelector(tag);if(nested)return nested}return null}
+ showModal(){this.open=true}
+ close(){this.open=false}
+ reset(){}
+}
+const ids=new Map();
+const document={documentElement:new Node('html'),getElementById:id=>{if(!ids.has(id))ids.set(id,new Node('div'));return ids.get(id)},createElement:t=>new Node(t),createTextNode:t=>new Node('#text',t)};
+let cookie='';
+const request=async(path,opts={})=>{
+ const h=new Headers(opts.headers||{});if(cookie)h.set('cookie',cookie);
+ const r=await fetch(base+path,{...opts,headers:h});
+ const sc=r.headers.get('set-cookie');if(sc)cookie=sc.split(';')[0];
+ return r;
+};
+const context=vm.createContext({window:{addEventListener(){},scrollTo(){}},document,Node,localStorage:{getItem(){return null},setItem(){}},navigator:{},matchMedia:()=>({matches:false}),fetch:request,FormData,Headers,URL,setTimeout:()=>{},clearTimeout:()=>{},confirm:()=>true,console});
+let source=fs.readFileSync('app/static/app.js','utf8').replace('start().catch(()=>showLogin());','');
+source+='\n globalThis.test={api,render,async init(){await api("/api/auth/login","POST",{username:"hugotech",password:"demo-local-test-password"});auth=await api("/api/auth/me");csrf=auth.csrf;lang="en";await refreshCases();},async set(v,cid,chatId,interviewId,result){screen=v;selected=cid;activeChat=chatId;activeInterview=interviewId;activeResult=result;await refreshCases();await render();return $("view").textContent}};';
+vm.runInContext(source,context);
+const t=context.test;
+await t.init();const a=await t.api('/cases','POST',{title:'DOM-test fixture',description:'Synthetic'});
+const cid=a.id;
+await t.api('/cases/'+cid+'/claims','POST',{text:'I left the office at 17:00',source:'Fixture',speaker:'A',event_date:'2026-12-20'});
+await t.api('/cases/'+cid+'/claims','POST',{text:'I arrived home at 16:30',source:'Fixture',speaker:'A',event_date:'2026-12-20'});
+const fd=new FormData();fd.append('file',new Blob(['A synthetic evidence statement.'],{type:'text/plain'}),'fixture.txt');await t.api('/cases/'+cid+'/evidence','POST',fd);
+const inv=await t.api('/cases/'+cid+'/interviews','POST',{title:'Synthetic interview'});
+await t.api('/cases/'+cid+'/interviews/'+inv.id+'/turns','POST',{question:'What happened?',answer:'Synthetic response'});
+const chat=await t.api('/api/chats','POST',{title:'Test chat',case_id:cid});
+await t.api('/api/chats/'+chat.id+'/messages','POST',{text:'How does evidence work?',language:'en'});
+const result=await t.api('/cases/'+cid+'/analyse','POST',{focus:'all',language:'en'});
+const screens={dashboard:'Intelligence workspace',cases:'DOM-test fixture',interviews:'Synthetic interview',evidence:'fixture.txt',analysis:'Potential inconsistencies',reports:'Last saved analysis',chat:'Test chat',knowledge:'Source registry',account:'Security',admin:'User management'};
+for(const [screen,expect] of Object.entries(screens)){
+ const text=await t.set(screen,cid,chat.id,inv.id,result);
+ assert.ok(text.includes(expect),screen+': '+text.slice(0,160));
+ assert.ok(!text.includes('[object Object]'),screen+' invalid rendering');
+ console.log('PASS DOM construction: '+screen);
+}
+await t.api('/cases/'+cid,'DELETE');
+console.log('10/10 page construction checks passed; browser layout not covered.');

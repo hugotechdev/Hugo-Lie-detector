@@ -1,192 +1,559 @@
-"""Truth Intelligence AI: complete integration-ready web/API prototype."""
-import hashlib
-import hmac
-import os
-import secrets
-from datetime import datetime, timezone
-from pathlib import Path
-from uuid import uuid4
-from typing import Literal
-from fastapi import FastAPI, HTTPException, Depends, Request, UploadFile, File
-from fastapi.responses import FileResponse, RedirectResponse, PlainTextResponse
-from starlette.middleware.sessions import SessionMiddleware
-from pydantic import BaseModel, Field
-from sqlalchemy import select, delete, func
-from .storage import SessionLocal, Case, Claim, Evidence, Analysis, Audit, init_db
-from .brain import baseline, ai_assess
-
-ROOT = Path(__file__).resolve().parent
-
-def timestamp(): return datetime.now(timezone.utc).isoformat()
-def new_id(): return str(uuid4())
-def configured():
-    return all(os.environ.get(x) for x in ('ADMIN_USERNAME','ADMIN_PASSWORD','SESSION_SECRET')) and len(os.getenv('SESSION_SECRET','')) >= 32
-
-def check(request: Request):
-    if not configured(): raise HTTPException(503,'Admin configuration missing')
-    if request.session.get('user') != os.environ['ADMIN_USERNAME'] or not request.session.get('csrf'):
-        raise HTTPException(401,'Login required')
-    if request.method not in ('GET','HEAD','OPTIONS'):
-        origin=request.headers.get('origin')
-        if origin and origin not in ('https://'+request.headers['host'],'http://'+request.headers['host']):
-            raise HTTPException(403,'Origin not permitted')
-        if not hmac.compare_digest(request.headers.get('x-csrf-token',''),request.session['csrf']):
-            raise HTTPException(403,'Invalid CSRF token')
-    return os.environ['ADMIN_USERNAME']
-
+"""Truth Intelligence AI — Hugo Tech, integrated workbench."""
+import os,json,time,hmac,base64,secrets,hashlib,struct,re,threading
 from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Literal
+from fastapi import FastAPI,Depends,HTTPException,Request,UploadFile,File
+from fastapi.responses import FileResponse,HTMLResponse,Response,JSONResponse
+from pydantic import BaseModel,Field,ConfigDict
+from . import storage as S,brain,knowledge,media
+ROOT=Path(__file__).parent
 @asynccontextmanager
 async def lifespan(app):
-    init_db()
+    S.init()
+    with S.db() as d:knowledge.seed(d)
     yield
-app=FastAPI(title='Truth Intelligence AI', version='1.0-integration', lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
-app.add_middleware(SessionMiddleware,secret_key=os.getenv('SESSION_SECRET','not-configured-for-production'),session_cookie='tia_session',max_age=28800,same_site='strict',https_only=bool(os.getenv('RAILWAY_ENVIRONMENT_NAME')))
+app=FastAPI(title='TRUTH INTELLIGENCE AI',version='2.0.0',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 @app.middleware('http')
 async def headers(request,call_next):
+    try: length=int(request.headers.get('content-length','0'))
+    except ValueError:return JSONResponse({'detail':'Invalid content length'},status_code=400)
+    if length>media.LIMIT+2*1024*1024:return JSONResponse({'detail':'Request too large'},status_code=413)
     r=await call_next(request)
-    r.headers['X-Content-Type-Options']='nosniff'
-    r.headers['X-Frame-Options']='DENY'
-    r.headers['Cache-Control']='no-store'
-    r.headers['Content-Security-Policy']="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'"
+    r.headers.update({'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Cache-Control':'no-store','Permissions-Policy':'camera=(self), microphone=(self), geolocation=()','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
     return r
-
-class Credentials(BaseModel):
-    username:str
-    password:str
-class CaseIn(BaseModel): title:str=Field(min_length=1,max_length=150)
-class ClaimIn(BaseModel):
+def error(n,msg):raise HTTPException(n,msg)
+class Model(BaseModel):model_config=ConfigDict(str_strip_whitespace=True,extra='forbid')
+class Credentials(Model):
+    username:str=Field(min_length=1,max_length=64)
+    password:str=Field(min_length=1,max_length=200)
+    otp:str=Field(default='',max_length=10)
+class NewUser(Credentials):
+    password:str=Field(min_length=12,max_length=200)
+    role:Literal['admin','analyst','viewer']='analyst'
+class CaseIn(Model):
+    title:str=Field(min_length=1,max_length=150)
+    description:str=Field(default='',max_length=2500)
+    state:Literal['open','closed']='open'
+class ClaimIn(Model):
     text:str=Field(min_length=1,max_length=5000)
     source:str=Field(min_length=1,max_length=300)
-class ReviewIn(BaseModel):
-    status:Literal['supported','contradicted','unverified']
+    speaker:str=Field(default='',max_length=150)
+    event_date:str=Field(default='',max_length=10)
+class Review(Model):
+    status:Literal['supported','contradicted','unverified','verified','corroborated','insufficient']
     reason:str=Field(min_length=5,max_length=2000)
-class RequestAnalysis(BaseModel): focus:Literal['investigation','psychology','spiritual','reasoning']='investigation'
-
-def cd(c):return {'id':c.id,'title':c.title,'created_at':c.created_at}
-def cld(c):return {'id':c.id,'case_id':c.case_id,'text':c.text,'source':c.source,'review_status':c.review_status,'reviewed_reason':c.reviewed_reason,'created_at':c.created_at}
-def ed(e):return {'id':e.id,'case_id':e.case_id,'filename':e.filename,'sha256':e.sha256,'created_at':e.created_at,'content':e.content}
-def require_case(db,cid):
-    c=db.get(Case,cid)
-    if c is None:raise HTTPException(404,'Case not found')
+class Consent(Model):
+    scope:Literal['media','external_ai']
+    granted:bool
+    statement:str=Field(min_length=12,max_length=2000)
+class AnalysisIn(Model):
+    focus:Literal['all','investigation','psychology','spiritual','reasoning','research','interview']='all'
+    language:Literal['sw','en']='sw'
+    external:bool=False
+class ChatIn(Model):
+    title:str=Field(default='New conversation',min_length=1,max_length=150)
+    case_id:str|None=None
+class Msg(Model):
+    text:str=Field(min_length=1,max_length=4000)
+    external:bool=False
+    language:Literal['sw','en']='sw'
+class InterviewIn(Model):title:str=Field(min_length=1,max_length=150)
+class TurnIn(Model):
+    question:str=Field(min_length=1,max_length=1000)
+    answer:str=Field(min_length=1,max_length=5000)
+    speaker:str=Field(default='',max_length=150)
+    event_date:str=Field(default='',max_length=10)
+class SourceIn(Model):
+    title:str=Field(min_length=1,max_length=200)
+    domain:str=Field(min_length=1,max_length=80)
+    reference:str=Field(min_length=3,max_length=1000)
+    license:str=Field(min_length=3,max_length=300)
+    content:str=Field(min_length=30,max_length=150000)
+class SourceStatus(Model):status:Literal['approved','pending','retired']
+class ShareIn(Model):username:str=Field(min_length=3,max_length=64)
+class PasswordIn(Model):
+    password:str=Field(min_length=12,max_length=200)
+class MFAIn(Model):code:str=Field(min_length=6,max_length=6)
+class LangIn(Model):language:Literal['sw','en']
+class TranscribeIn(Model):language:Literal['sw','en']='sw'
+attempts={};lock=threading.Lock()
+def limit(key,maximum=8,window=600):
+    with lock:
+        now=time.monotonic()
+        if len(attempts)>10000:
+            for k in list(attempts):
+                if not attempts[k] or now-attempts[k][-1]>window:attempts.pop(k,None)
+            if len(attempts)>10000:attempts.clear()
+        hits=[t for t in attempts.get(key,[]) if now-t<window]
+        if len(hits)>=maximum:error(429,'Too many requests. Try again later.')
+        attempts[key]=hits+[now]
+def totp(secret,code):
+    try:
+        for delta in (-1,0,1):
+            msg=struct.pack('>Q',int(time.time()//30)+delta)
+            h=hmac.new(base64.b32decode(secret+'='*((8-len(secret)%8)%8)),msg,hashlib.sha1).digest();o=h[-1]&15
+            val=str((struct.unpack('>I',h[o:o+4])[0]&0x7fffffff)%1000000).zfill(6)
+            if hmac.compare_digest(val,code):return True
+    except Exception:pass
+    return False
+def user(request:Request):
+    token=request.cookies.get('tia_session','')
+    if not token:error(401,'Login required')
+    with S.db() as d:
+        u=d.one('SELECT u.id,u.username,u.role,u.language,u.active,s.csrf,s.expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=?',(S.digest(token),))
+    if not u or not u['active'] or u['expires']<int(time.time()):error(401,'Session expired')
+    if request.method not in ('GET','HEAD','OPTIONS'):
+        origin=request.headers.get('origin')
+        if origin and origin not in ('https://'+request.headers.get('host',''),'http://'+request.headers.get('host','')):error(403,'Origin not permitted')
+        if not hmac.compare_digest(request.headers.get('x-csrf-token',''),u['csrf']):error(403,'Invalid CSRF token')
+    return u
+def writer(u=Depends(user)):
+    if u['role']=='viewer':error(403,'Read-only account')
+    return u
+def admin(u=Depends(user)):
+    if u['role']!='admin':error(403,'Administrator required')
+    return u
+def case(d,cid,u):
+    c=d.one('SELECT * FROM cases WHERE id=? AND owner_id=?',(cid,u['id']))
+    if not c and u['role']=='viewer':c=d.one('SELECT c.* FROM cases c JOIN case_access a ON a.case_id=c.id WHERE c.id=? AND a.user_id=?',(cid,u['id']))
+    if not c:error(404,'Case not found')
     return c
-def audit(db,action,subject=None):db.add(Audit(id=new_id(),action=action,subject=subject,created_at=timestamp()))
-def get_records(db,cid):
-    require_case(db,cid)
-    claims=[cld(c) for c in db.scalars(select(Claim).where(Claim.case_id==cid).order_by(Claim.created_at)).all()]
-    evidence=[ed(e) for e in db.scalars(select(Evidence).where(Evidence.case_id==cid)).all()]
-    return claims,evidence
-
+def consent(d,cid,scope):
+    r=d.one('SELECT granted FROM consents WHERE case_id=? AND scope=? ORDER BY created_at DESC,id DESC LIMIT 1',(cid,scope))
+    return bool(r and r['granted'])
+def records(d,cid,u):
+    case(d,cid,u)
+    claims=d.all('SELECT * FROM claims WHERE case_id=? ORDER BY created_at,id',(cid,))
+    ev=d.all('SELECT id,case_id,filename,content,sha256,created_at,mime,status,review_reason,extraction FROM tia_evidence WHERE case_id=? ORDER BY created_at,id',(cid,))
+    for e in ev:e['content']=S.decrypt(e['content'])
+    return claims,ev
+def audit(d,u,action,subject=None,detail=''):S.log(d,u['id'],action,subject,detail)
+def get_chat(d,i,u):
+    c=d.one('SELECT * FROM chats WHERE id=? AND user_id=?',(i,u['id']))
+    if not c:error(404,'Conversation not found')
+    return c
+def get_interview(d,cid,i,u):
+    case(d,cid,u);r=d.one('SELECT * FROM interviews WHERE id=? AND case_id=?',(i,cid))
+    if not r:error(404,'Interview not found')
+    return r
+def add_claim(d,cid,b):
+    if b.event_date:
+        import datetime
+        try:datetime.date.fromisoformat(b.event_date)
+        except ValueError:error(422,'Use YYYY-MM-DD')
+    i=S.uid()
+    d.run('INSERT INTO claims(id,case_id,text,source,speaker,event_date,review_status,created_at) VALUES(?,?,?,?,?,?,?,?)',(i,cid,b.text,b.source,b.speaker,b.event_date,'unverified',S.now()))
+    return d.one('SELECT * FROM claims WHERE id=?',(i,))
 @app.get('/health')
-def health(): return {'status':'ok'}
-@app.get('/login',include_in_schema=False)
-def login_page(request:Request):
-    if configured() and request.session.get('user')==os.environ['ADMIN_USERNAME']:return RedirectResponse('/',status_code=303)
-    return FileResponse(ROOT/'static'/'login.html')
-@app.get('/',include_in_schema=False)
-def homepage(request:Request):
-    if not configured() or request.session.get('user')!=os.getenv('ADMIN_USERNAME'):return RedirectResponse('/login',status_code=303)
-    return FileResponse(ROOT/'static'/'index.html')
+def health():
+    with S.db() as d:d.one('SELECT 1 AS ok')
+    return {'status':'ok','version':'2.0.0'}
+@app.get('/')
+@app.get('/login')
+def home():return FileResponse(ROOT/'static'/'index.html')
+@app.get('/assets/{name}')
+def assets(name:str):
+    if name not in ('app.js','style.css','manifest.webmanifest','sw.js','icon.png','icon-512.png'):error(404,'Not found')
+    return FileResponse(ROOT/'static'/name,headers={'Service-Worker-Allowed':'/'} if name=='sw.js' else {})
 @app.post('/api/auth/login')
-def login(body:Credentials,request:Request):
-    if not configured():raise HTTPException(503,'ADMIN_USERNAME, ADMIN_PASSWORD and SESSION_SECRET required')
-    valid=hmac.compare_digest(body.username,os.environ['ADMIN_USERNAME']) and hmac.compare_digest(body.password,os.environ['ADMIN_PASSWORD'])
-    if not valid:raise HTTPException(401,'Incorrect username or password')
-    request.session.clear();request.session['user']=body.username;request.session['csrf']=secrets.token_urlsafe(32)
-    return {'ok':True}
+def login(b:Credentials,request:Request):
+    key=(request.client.host if request.client else 'unknown')+':'+b.username.casefold();limit('login:'+key)
+    with S.db() as d:
+        u=d.one('SELECT * FROM users WHERE username=?',(b.username.lower(),))
+        if not u or not u['active'] or not S.password_ok(b.password,u['password_hash']):error(401,'Incorrect credentials')
+        if u['mfa_secret'] and not totp(S.decrypt(u['mfa_secret']),b.otp):error(401,'Authenticator code required or invalid')
+        token=secrets.token_urlsafe(48);csrf=secrets.token_urlsafe(28)
+        d.run('INSERT INTO sessions(id,user_id,csrf,expires,created_at) VALUES(?,?,?,?,?)',(S.digest(token),u['id'],csrf,int(time.time())+8*3600,S.now()));audit(d,u,'login')
+    with lock:attempts.pop('login:'+key,None)
+    r=JSONResponse({'ok':True,'csrf_token':csrf})
+    r.set_cookie('tia_session',token,httponly=True,secure=request.url.scheme=='https' or bool(os.getenv('RAILWAY_ENVIRONMENT_NAME')),samesite='strict',max_age=28800,path='/')
+    return r
 @app.get('/api/auth/me')
-def me(request:Request):
-    check(request)
-    return {'username':request.session['user'],'csrf_token':request.session['csrf']}
+def me(u=Depends(user)):return {k:v for k,v in u.items() if k not in ('expires','active')}
 @app.post('/api/auth/logout')
-def logout(request:Request,user:str=Depends(check)):
-    request.session.clear();return {'ok':True}
-
+def logout(request:Request,u=Depends(user)):
+    with S.db() as d:d.run('DELETE FROM sessions WHERE id=?',(S.digest(request.cookies.get('tia_session','')),));audit(d,u,'logout')
+    r=JSONResponse({'ok':True});r.delete_cookie('tia_session');return r
+@app.post('/api/auth/language')
+def language(b:LangIn,u=Depends(user)):
+    with S.db() as d:d.run('UPDATE users SET language=? WHERE id=?',(b.language,u['id']))
+    return {'language':b.language}
+@app.post('/api/auth/password')
+def password(b:PasswordIn,request:Request,u=Depends(user)):
+    with S.db() as d:
+        d.run('UPDATE users SET password_hash=? WHERE id=?',(S.password_hash(b.password),u['id']))
+        d.run('DELETE FROM sessions WHERE user_id=? AND id<>?',(u['id'],S.digest(request.cookies.get('tia_session',''))));audit(d,u,'password_changed')
+    return {'ok':True}
+@app.post('/api/auth/mfa/start')
+def mfa_start(u=Depends(user)):
+    secret=base64.b32encode(secrets.token_bytes(20)).decode().rstrip('=')
+    with S.db() as d:
+        r=d.one('SELECT mfa_secret FROM users WHERE id=?',(u['id'],))
+        if r['mfa_secret']:error(409,'MFA is already enabled; ask an administrator to reset.')
+        k='mfa:'+u['id'];d.run('DELETE FROM app_settings WHERE k=?',(k,));d.run('INSERT INTO app_settings(k,v) VALUES(?,?)',(k,S.encrypt(secret)))
+    return {'secret':secret,'account':u['username'],'issuer':'Truth Intelligence AI'}
+@app.post('/api/auth/mfa/confirm')
+def mfa_confirm(b:MFAIn,u=Depends(user)):
+    limit('mfa:'+u['id'])
+    with S.db() as d:
+        k='mfa:'+u['id'];r=d.one('SELECT v FROM app_settings WHERE k=?',(k,))
+        if not r or not totp(S.decrypt(r['v']),b.code):error(422,'Incorrect authenticator code')
+        d.run('UPDATE users SET mfa_secret=? WHERE id=?',(r['v'],u['id']));d.run('DELETE FROM app_settings WHERE k=?',(k,));audit(d,u,'mfa_enabled')
+    return {'enabled':True}
+@app.get('/api/admin/users')
+def users(u=Depends(admin)):
+    with S.db() as d:return d.all('SELECT id,username,role,language,active,created_at FROM users ORDER BY created_at')
+@app.post('/api/admin/users',status_code=201)
+def create_user(b:NewUser,u=Depends(admin)):
+    if not re.fullmatch(r'[a-zA-Z0-9_.-]{3,64}',b.username):error(422,'Username must contain 3–64 letters, numbers, dot, underscore or hyphen')
+    with S.db() as d:
+        if d.one('SELECT id FROM users WHERE username=?',(b.username.lower(),)):error(409,'Username exists')
+        i=S.uid();d.run('INSERT INTO users(id,username,password_hash,role,created_at) VALUES(?,?,?,?,?)',(i,b.username.lower(),S.password_hash(b.password),b.role,S.now()));audit(d,u,'user_created',i)
+    return {'id':i,'username':b.username,'role':b.role}
+@app.post('/api/admin/users/{i}/reset')
+def reset_user(i:str,b:PasswordIn,u=Depends(admin)):
+    if i==u['id']:error(400,'Use account password change')
+    with S.db() as d:
+        if not d.one('SELECT id FROM users WHERE id=?',(i,)):error(404,'User not found')
+        d.run('UPDATE users SET password_hash=?,mfa_secret=NULL WHERE id=?',(S.password_hash(b.password),i));d.run('DELETE FROM sessions WHERE user_id=?',(i,));audit(d,u,'user_reset',i)
+    return {'ok':True}
+@app.post('/api/admin/users/{i}/toggle')
+def toggle_user(i:str,u=Depends(admin)):
+    if i==u['id']:error(400,'Cannot deactivate own account')
+    with S.db() as d:
+        r=d.one('SELECT active FROM users WHERE id=?',(i,))
+        if not r:error(404,'User not found')
+        active=1-r['active'];d.run('UPDATE users SET active=? WHERE id=?',(active,i));d.run('DELETE FROM sessions WHERE user_id=?',(i,));audit(d,u,'user_status',i,str(active))
+    return {'active':active}
 @app.get('/cases')
-def cases(user:str=Depends(check)):
-    with SessionLocal() as db:return [cd(c) for c in db.scalars(select(Case).order_by(Case.created_at.desc()).limit(200)).all()]
+def list_cases(u=Depends(user)):
+    with S.db() as d:
+        if u['role']=='viewer':return d.all('SELECT c.* FROM cases c JOIN case_access a ON a.case_id=c.id WHERE a.user_id=? ORDER BY c.created_at DESC LIMIT 500',(u['id'],))
+        return d.all('SELECT * FROM cases WHERE owner_id=? ORDER BY created_at DESC LIMIT 500',(u['id'],))
 @app.post('/cases',status_code=201)
-def create(body:CaseIn,user:str=Depends(check)):
-    with SessionLocal() as db:
-        c=Case(id=new_id(),title=body.title.strip(),created_at=timestamp());db.add(c);audit(db,'case_created',c.id);db.commit();return cd(c)
+def create_case(b:CaseIn,u=Depends(writer)):
+    i=S.uid()
+    with S.db() as d:
+        d.run('INSERT INTO cases(id,title,description,state,owner_id,created_at) VALUES(?,?,?,?,?,?)',(i,b.title,b.description,b.state,u['id'],S.now()));audit(d,u,'case_created',i)
+        return case(d,i,u)
 @app.get('/cases/{cid}')
-def one(cid:str,user:str=Depends(check)):
-    with SessionLocal() as db:return cd(require_case(db,cid))
+def one_case(cid:str,u=Depends(user)):
+    with S.db() as d:return case(d,cid,u)
 @app.patch('/cases/{cid}')
-def rename(cid:str,body:CaseIn,user:str=Depends(check)):
-    with SessionLocal() as db:
-        c=require_case(db,cid);c.title=body.title.strip();audit(db,'case_renamed',cid);db.commit();return cd(c)
+def update_case(cid:str,b:CaseIn,u=Depends(writer)):
+    with S.db() as d:
+        case(d,cid,u);d.run('UPDATE cases SET title=?,description=?,state=? WHERE id=?',(b.title,b.description,b.state,cid));audit(d,u,'case_updated',cid);return case(d,cid,u)
 @app.delete('/cases/{cid}',status_code=204)
-def remove(cid:str,user:str=Depends(check)):
-    with SessionLocal() as db:
-        require_case(db,cid)
-        for model in (Analysis,Evidence,Claim):db.execute(delete(model).where(model.case_id==cid))
-        db.execute(delete(Case).where(Case.id==cid));audit(db,'case_deleted',cid);db.commit()
-
+def delete_case(cid:str,u=Depends(writer)):
+    with S.db() as d:
+        case(d,cid,u)
+        d.run('DELETE FROM messages WHERE chat_id IN (SELECT id FROM chats WHERE case_id=?)',(cid,))
+        d.run('DELETE FROM turns WHERE interview_id IN (SELECT id FROM interviews WHERE case_id=?)',(cid,))
+        for t in ('case_access','chats','interviews','consents','tia_analyses','tia_evidence','claims'):d.run(f'DELETE FROM {t} WHERE case_id=?',(cid,))
+        d.run('DELETE FROM cases WHERE id=?',(cid,));audit(d,u,'case_deleted',cid)
+@app.get('/cases/{cid}/access')
+def case_access(cid:str,u=Depends(writer)):
+    with S.db() as d:
+        case(d,cid,u);return d.all('SELECT a.user_id,u.username,a.created_at FROM case_access a JOIN users u ON u.id=a.user_id WHERE a.case_id=?',(cid,))
+@app.post('/cases/{cid}/access')
+def share_case(cid:str,b:ShareIn,u=Depends(writer)):
+    with S.db() as d:
+        case(d,cid,u);v=d.one("SELECT id,username FROM users WHERE username=? AND active=1 AND role='viewer'",(b.username.lower(),))
+        if not v:error(404,'Active viewer account required')
+        if not d.one('SELECT user_id FROM case_access WHERE case_id=? AND user_id=?',(cid,v['id'])):d.run('INSERT INTO case_access(case_id,user_id,created_at) VALUES(?,?,?)',(cid,v['id'],S.now()))
+        audit(d,u,'case_shared',cid,v['id']);return v
+@app.delete('/cases/{cid}/access/{i}',status_code=204)
+def revoke_access(cid:str,i:str,u=Depends(writer)):
+    with S.db() as d:
+        case(d,cid,u);d.run('DELETE FROM case_access WHERE case_id=? AND user_id=?',(cid,i));audit(d,u,'case_access_revoked',cid,i)
 @app.post('/cases/{cid}/claims',status_code=201)
-def add_claim(cid:str,body:ClaimIn,user:str=Depends(check)):
-    with SessionLocal() as db:
-        require_case(db,cid);c=Claim(id=new_id(),case_id=cid,text=body.text.strip(),source=body.source.strip(),review_status='unverified',created_at=timestamp());db.add(c);audit(db,'claim_created',cid);db.commit();return cld(c)
-@app.post('/cases/{cid}/claims/{claim_id}/review')
-def review_claim(cid:str,claim_id:str,body:ReviewIn,user:str=Depends(check)):
-    with SessionLocal() as db:
-        require_case(db,cid);c=db.get(Claim,claim_id)
-        if c is None or c.case_id!=cid:raise HTTPException(404,'Claim not found')
-        c.review_status=body.status;c.reviewed_reason=body.reason.strip();audit(db,'claim_reviewed',cid);db.commit();return cld(c)
-@app.delete('/cases/{cid}/claims/{claim_id}',status_code=204)
-def remove_claim(cid:str,claim_id:str,user:str=Depends(check)):
-    with SessionLocal() as db:
-        require_case(db,cid);c=db.get(Claim,claim_id)
-        if c is None or c.case_id!=cid:raise HTTPException(404,'Claim not found')
-        db.delete(c);audit(db,'claim_deleted',cid);db.commit()
-
+def claim(cid:str,b:ClaimIn,u=Depends(writer)):
+    with S.db() as d:
+        case(d,cid,u);r=add_claim(d,cid,b);audit(d,u,'claim_created',r['id'],cid);return r
+@app.post('/cases/{cid}/claims/{i}/review')
+def review_claim(cid:str,i:str,b:Review,u=Depends(writer)):
+    if b.status not in ('supported','contradicted','unverified'):error(422,'Claim review status invalid')
+    with S.db() as d:
+        case(d,cid,u);r=d.one('SELECT id FROM claims WHERE id=? AND case_id=?',(i,cid))
+        if not r:error(404,'Statement not found')
+        d.run('UPDATE claims SET review_status=?,reviewed_reason=? WHERE id=?',(b.status,b.reason,i));audit(d,u,'claim_reviewed',i,b.status);return d.one('SELECT * FROM claims WHERE id=?',(i,))
+@app.delete('/cases/{cid}/claims/{i}',status_code=204)
+def delete_claim(cid:str,i:str,u=Depends(writer)):
+    with S.db() as d:
+        case(d,cid,u);d.run('DELETE FROM claims WHERE id=? AND case_id=?',(i,cid));audit(d,u,'claim_deleted',i)
+@app.get('/cases/{cid}/consents')
+def get_consents(cid:str,u=Depends(user)):
+    with S.db() as d:
+        case(d,cid,u);return {'media':consent(d,cid,'media'),'external_ai':consent(d,cid,'external_ai'),'history':d.all('SELECT * FROM consents WHERE case_id=? ORDER BY created_at DESC',(cid,))}
+@app.post('/cases/{cid}/consents')
+def grant(cid:str,b:Consent,u=Depends(writer)):
+    with S.db() as d:
+        case(d,cid,u);d.run('INSERT INTO consents(id,case_id,actor,scope,granted,statement,created_at) VALUES(?,?,?,?,?,?,?)',(S.uid(),cid,u['id'],b.scope,int(b.granted),b.statement,S.now()));audit(d,u,'consent_changed',cid,b.scope+':'+str(b.granted))
+    return {'scope':b.scope,'granted':b.granted}
 @app.post('/cases/{cid}/evidence',status_code=201)
-async def upload(cid:str,file:UploadFile=File(...), user:str=Depends(check)):
-    name=Path(file.filename or 'upload.txt').name[:200]
-    if Path(name).suffix.lower() not in ('.txt','.md','.csv'):
-        raise HTTPException(415,'Only UTF-8 .txt, .md and .csv evidence supported')
-    data=await file.read(1024*1024+1)
-    if len(data)>1024*1024:raise HTTPException(413,'1 MB limit')
-    try:text=data.decode('utf-8')
-    except UnicodeDecodeError:raise HTTPException(422,'UTF-8 file required')
-    with SessionLocal() as db:
-        require_case(db,cid);e=Evidence(id=new_id(),case_id=cid,filename=name,content=text,sha256=hashlib.sha256(data).hexdigest(),created_at=timestamp());db.add(e);audit(db,'evidence_uploaded',cid);db.commit();return ed(e)
+async def upload(cid:str,file:UploadFile=File(...),u=Depends(writer)):
+    name=Path(file.filename or 'upload').name[:200];ext=Path(name).suffix.lower()
+    if ext not in media.TYPES:error(415,'Unsupported evidence file')
+    with S.db() as d:
+        case(d,cid,u)
+        if media.media_type(ext) and not consent(d,cid,'media'):error(403,'Record media consent first')
+    data=await file.read(media.LIMIT+1)
+    if not data or len(data)>media.LIMIT:error(413,'File must be nonempty and at most 20 MB')
+    import asyncio
+    try:content,extraction=await asyncio.to_thread(media.extract,name,data)
+    except Exception:error(422,'File could not be safely extracted or decoded')
+    i=S.uid()
+    with S.db() as d:
+        case(d,cid,u)
+        if media.media_type(ext) and not consent(d,cid,'media'):error(403,'Media consent changed')
+        d.run('INSERT INTO tia_evidence(id,case_id,filename,content,sha256,created_at,mime,raw,status,extraction) VALUES(?,?,?,?,?,?,?,?,?,?)',(i,cid,name,S.encrypt(content),S.digest(data),S.now(),('video/webm' if ext=='.webm' and 'video' in content else media.TYPES[ext]),S.encrypt(data),'unverified',extraction));audit(d,u,'evidence_uploaded',i,cid)
+    return {'id':i,'filename':name,'sha256':S.digest(data),'extraction':extraction}
 @app.get('/cases/{cid}/evidence')
-def list_evidence(cid:str,user:str=Depends(check)):
-    with SessionLocal() as db:
-        _,ev=get_records(db,cid)
-        return [{k:v for k,v in e.items() if k!='content'} for e in ev]
-@app.delete('/cases/{cid}/evidence/{eid}',status_code=204)
-def remove_evidence(cid:str,eid:str,user:str=Depends(check)):
-    with SessionLocal() as db:
-        require_case(db,cid);e=db.get(Evidence,eid)
-        if not e or e.case_id!=cid:raise HTTPException(404,'Evidence not found')
-        db.delete(e);audit(db,'evidence_deleted',cid);db.commit()
-
+def evidence(cid:str,u=Depends(user)):
+    with S.db() as d:
+        _,ev=records(d,cid,u);return [{k:v for k,v in e.items() if k!='content'} for e in ev]
+@app.get('/cases/{cid}/evidence/{i}')
+def evidence_detail(cid:str,i:str,u=Depends(user)):
+    with S.db() as d:
+        case(d,cid,u);e=d.one('SELECT id,filename,content,sha256,mime,status,review_reason,extraction,created_at FROM tia_evidence WHERE id=? AND case_id=?',(i,cid))
+        if not e:error(404,'Evidence not found')
+        e['content']=S.decrypt(e['content']);audit(d,u,'evidence_read',i);return e
+@app.get('/cases/{cid}/evidence/{i}/download')
+def evidence_download(cid:str,i:str,u=Depends(user)):
+    with S.db() as d:
+        case(d,cid,u);e=d.one('SELECT filename,raw,sha256 FROM tia_evidence WHERE id=? AND case_id=?',(i,cid))
+        if not e or not e['raw']:error(404,'Original file unavailable')
+        data=S.decrypt_bytes(e['raw'])
+        if S.digest(data)!=e['sha256']:error(409,'Integrity check failed')
+        audit(d,u,'evidence_downloaded',i)
+    from urllib.parse import quote
+    return Response(data,media_type='application/octet-stream',headers={'Content-Disposition':"attachment; filename*=UTF-8''"+quote(e['filename'])})
+@app.get('/cases/{cid}/evidence/{i}/drafts')
+def evidence_drafts(cid:str,i:str,u=Depends(user)):
+    with S.db() as d:
+        case(d,cid,u);e=d.one('SELECT filename,content,extraction FROM tia_evidence WHERE id=? AND case_id=?',(i,cid))
+        if not e:error(404,'Evidence not found')
+        text=S.decrypt(e['content'])
+    if e['extraction'] in ('media_metadata','pending'):return []
+    rows=[]
+    for m in re.finditer(r'[^\n.!?]+[.!?]?',text):
+        line=m.group().strip()
+        if 12<=len(line)<=1200:rows.append({'text':line,'source':f"Evidence {i} / characters {m.start()}–{m.end()} / {e['filename']}"[:300],'start':m.start(),'end':m.end()})
+        if len(rows)>=25:break
+    return rows
+@app.post('/cases/{cid}/evidence/{i}/review')
+def evidence_review(cid:str,i:str,b:Review,u=Depends(writer)):
+    if b.status not in ('verified','corroborated','contradicted','unverified','insufficient'):error(422,'Invalid evidence status')
+    with S.db() as d:
+        case(d,cid,u)
+        if not d.one('SELECT id FROM tia_evidence WHERE id=? AND case_id=?',(i,cid)):error(404,'Evidence not found')
+        d.run('UPDATE tia_evidence SET status=?,review_reason=? WHERE id=?',(b.status,b.reason,i));audit(d,u,'evidence_reviewed',i,b.status)
+    return {'ok':True}
+@app.delete('/cases/{cid}/evidence/{i}',status_code=204)
+def delete_evidence(cid:str,i:str,u=Depends(writer)):
+    with S.db() as d:
+        case(d,cid,u);d.run('DELETE FROM tia_evidence WHERE case_id=? AND id=?',(cid,i));audit(d,u,'evidence_deleted',i)
+@app.get('/cases/{cid}/evidence/{i}/frames')
+def frames(cid:str,i:str,u=Depends(user)):
+    with S.db() as d:
+        case(d,cid,u)
+        if not consent(d,cid,'media'):error(403,'Media consent required')
+        e=d.one('SELECT filename,raw,sha256 FROM tia_evidence WHERE id=? AND case_id=?',(i,cid))
+        if not e or not e['raw']:error(404,'Original video unavailable')
+        data=S.decrypt_bytes(e['raw']);audit(d,u,'video_frames_read',i)
+    if S.digest(data)!=e['sha256']:error(409,'Integrity mismatch')
+    try:return {'frames':media.video_frames(e['filename'],data),'notice':'Sampled frames for human review only; no mental-state inference.'}
+    except ValueError as exc:error(422,str(exc))
+    except Exception:error(422,'Frames could not be sampled')
+@app.post('/cases/{cid}/evidence/{i}/transcribe')
+def transcribe(cid:str,i:str,b:TranscribeIn,u=Depends(writer)):
+    limit('ai:'+u['id'],20,3600)
+    with S.db() as d:
+        case(d,cid,u)
+        if not consent(d,cid,'media') or not consent(d,cid,'external_ai'):error(403,'Media and external AI consent required')
+        e=d.one('SELECT filename,raw,sha256 FROM tia_evidence WHERE id=? AND case_id=?',(i,cid))
+        if not e or not e['raw']:error(404,'Original file not available')
+        data=S.decrypt_bytes(e['raw'])
+    if S.digest(data)!=e['sha256']:error(409,'Integrity mismatch')
+    try:transcript=media.transcribe(e['filename'],data,b.language)
+    except ValueError as exc:error(422,str(exc))
+    except Exception:error(503,'Transcription provider unavailable')
+    with S.db() as d:
+        case(d,cid,u)
+        if not consent(d,cid,'external_ai'):error(403,'Consent withdrawn')
+        d.run('UPDATE tia_evidence SET content=?,extraction=?,status=? WHERE id=? AND case_id=?',(S.encrypt(transcript),'transcript_unreviewed','unverified',i,cid));audit(d,u,'transcription_created',i)
+    return {'transcript':transcript,'notice':'Machine transcript must be reviewed.'}
+@app.get('/cases/{cid}/interviews')
+def interviews(cid:str,u=Depends(user)):
+    with S.db() as d:
+        case(d,cid,u);return d.all('SELECT * FROM interviews WHERE case_id=? ORDER BY created_at DESC',(cid,))
+@app.post('/cases/{cid}/interviews',status_code=201)
+def new_interview(cid:str,b:InterviewIn,u=Depends(writer)):
+    i=S.uid()
+    with S.db() as d:
+        case(d,cid,u);d.run('INSERT INTO interviews(id,case_id,title,created_at) VALUES(?,?,?,?)',(i,cid,b.title,S.now()));audit(d,u,'interview_created',i)
+    return {'id':i,'title':b.title}
+@app.get('/cases/{cid}/interviews/{i}')
+def interview(cid:str,i:str,u=Depends(user)):
+    with S.db() as d:
+        r=get_interview(d,cid,i,u);r['turns']=d.all('SELECT * FROM turns WHERE interview_id=? ORDER BY created_at',(i,));return r
+@app.post('/cases/{cid}/interviews/{i}/turns')
+def turn(cid:str,i:str,b:TurnIn,u=Depends(writer)):
+    with S.db() as d:
+        inv=get_interview(d,cid,i,u);c=add_claim(d,cid,ClaimIn(text=b.answer,source=('Interview: '+inv['title']+' / '+b.question)[:300],speaker=b.speaker,event_date=b.event_date))
+        j=S.uid();d.run('INSERT INTO turns(id,interview_id,question,answer,claim_id,created_at) VALUES(?,?,?,?,?,?)',(j,i,b.question,b.answer,c['id'],S.now()));audit(d,u,'interview_turn',j);return {'id':j,'claim_id':c['id']}
 @app.get('/cases/{cid}/report')
-def report(cid:str,user:str=Depends(check)):
-    with SessionLocal() as db:
-        case=cd(require_case(db,cid));claims,ev=get_records(db,cid)
-    b=baseline(claims,ev)
-    return {'case':case,'claims':claims,'evidence':[{k:v for k,v in e.items() if k!='content'} for e in ev],
-            'summary':{'claim_count':len(claims),'reviewed':b['counts']['supported']+b['counts']['contradicted'],'unverified':b['counts']['unverified']},
-            'same_wording_pairs':b['repetitions'],'assessment':b['assessment'],'follow_up':' '.join(b['next_steps']),'metrics':b['counts']}
+def report(cid:str,u=Depends(user)):
+    with S.db() as d:
+        c=case(d,cid,u);claims,ev=records(d,cid,u);b=brain.baseline(claims,ev);audit(d,u,'report_read',cid)
+        analyses=d.all('SELECT id,kind,created_at FROM tia_analyses WHERE case_id=? ORDER BY created_at DESC LIMIT 30',(cid,))
+        latest=d.one('SELECT id,kind,result,created_at FROM tia_analyses WHERE case_id=? ORDER BY created_at DESC LIMIT 1',(cid,))
+        if latest:
+            data=json.loads(S.decrypt(latest['result']));latest['result']=data;latest['stale']=data.get('input_digest')!=brain.fingerprint(claims,ev)
+    return {'case':c,'claims':claims,'evidence':[{k:v for k,v in e.items() if k!='content'} for e in ev],'summary':{'claim_count':len(claims),'reviewed':b['counts']['supported']+b['counts']['contradicted'],'unverified':b['counts']['unverified']},'same_wording_pairs':b['repetitions'],'conflicts':b['conflicts'],'assessment':b['assessment'],'follow_up':b['next_steps'],'metrics':b['counts'],'analyses':analyses,'latest_analysis':latest}
 @app.get('/cases/{cid}/report.txt')
-def report_download(cid:str,user:str=Depends(check)):
-    r=report(cid,user)
-    lines=['TRUTH INTELLIGENCE AI - CASE SUMMARY',r['case']['title'],'',f"Statements: {r['summary']['claim_count']}",f"Unverified: {r['summary']['unverified']}",'']
-    lines += [f"[{c['id']}] {c['text']} | {c['source']} | {c['review_status']}" for c in r['claims']]
-    lines.extend(['',r['assessment'],r['follow_up'],'This report cannot establish truthfulness or guilt.'])
-    return PlainTextResponse('\n'.join(lines), headers={'Content-Disposition':f'attachment; filename="case-{cid}.txt"'})
+def report_txt(cid:str,u=Depends(user)):
+    r=report(cid,u);lines=['TRUTH INTELLIGENCE AI | Hugo Tech',r['case']['title'],r['assessment'],'','STATEMENTS']
+    for c in r['claims']:lines.append(f"[{c['id']}] {c['text']} | {c['source']} | {c['review_status']}")
+    lines.append('\nPOTENTIAL CONTRADICTIONS')
+    for c in r['conflicts']:lines.append(', '.join(c['claim_ids'])+' | '+c['finding']+' | '+c['question'])
+    lines.append('\nEVIDENCE')
+    for e in r['evidence']:lines.append(f"[{e['id']}] {e['filename']} | {e['sha256']} | {e['status']}")
+    latest=r.get('latest_analysis')
+    if latest:
+        data=latest['result'];lines.extend(['LAST SAVED ANALYSIS ('+('HISTORICAL / INPUTS CHANGED' if latest['stale'] else 'Current snapshot')+')',latest['created_at'],'Engine: '+data.get('engine_version','legacy')])
+        for m in data.get('modules',[]):lines.extend([m['label']+': '+m['observation'],'Follow-up: '+m['next_step']])
+        for key,ref in data.get('references',{}).items():lines.append('['+key+'] '+str(ref.get('source',''))+' | '+str(ref.get('reference','')))
+    lines+=['FOLLOW-UP']+r['follow_up']+['Human review required. No automated lie or guilt determination.']
+    return Response('\n'.join(lines),media_type='text/plain',headers={'Content-Disposition':f'attachment; filename="case-{cid}.txt"'})
 @app.post('/cases/{cid}/analyse')
-def analyse(cid:str,body:RequestAnalysis,user:str=Depends(check)):
-    with SessionLocal() as db:claims,ev=get_records(db,cid)
-    result=ai_assess(claims,ev,body.focus)
-    with SessionLocal() as db:
-        analysis=Analysis(id=new_id(),case_id=cid,kind=body.focus,result=__import__('json').dumps(result,ensure_ascii=False),created_at=timestamp());db.add(analysis);audit(db,'analysis_created',cid);db.commit()
-    return {'id':analysis.id,**result}
+def analyse(cid:str,b:AnalysisIn,u=Depends(writer)):
+    if b.external:limit('ai:'+u['id'],20,3600)
+    with S.db() as d:
+        claims,ev=records(d,cid,u)
+        if b.external and not consent(d,cid,'external_ai'):error(403,'External processing consent required')
+        result=brain.analyze(d,claims,ev,b.focus,b.language,allow_external=b.external)
+    i=S.uid()
+    with S.db() as d:
+        case(d,cid,u)
+        if b.external and not consent(d,cid,'external_ai'):error(403,'Consent withdrawn; result not saved')
+        d.run('INSERT INTO tia_analyses(id,case_id,kind,result,created_at) VALUES(?,?,?,?,?)',(i,cid,b.focus,S.encrypt(json.dumps(result,ensure_ascii=False)),S.now()));audit(d,u,'analysis_created',i,cid)
+    return {'id':i,**result}
 @app.get('/cases/{cid}/analyses')
-def history(cid:str,user:str=Depends(check)):
-    import json
-    with SessionLocal() as db:
-        require_case(db,cid)
-        return [{'id':a.id,'kind':a.kind,'result':json.loads(a.result),'created_at':a.created_at} for a in db.scalars(select(Analysis).where(Analysis.case_id==cid).order_by(Analysis.created_at.desc()).limit(30)).all()]
+def analyses(cid:str,u=Depends(user)):
+    with S.db() as d:
+        case(d,cid,u);rows=d.all('SELECT * FROM tia_analyses WHERE case_id=? ORDER BY created_at DESC LIMIT 30',(cid,))
+        for r in rows:r['result']=json.loads(S.decrypt(r['result']))
+        return rows
+@app.get('/api/chats')
+def chats(u=Depends(user)):
+    with S.db() as d:return d.all('SELECT * FROM chats WHERE user_id=? ORDER BY created_at DESC LIMIT 100',(u['id'],))
+@app.post('/api/chats',status_code=201)
+def new_chat(b:ChatIn,u=Depends(writer)):
+    i=S.uid()
+    with S.db() as d:
+        if b.case_id:case(d,b.case_id,u)
+        d.run('INSERT INTO chats(id,user_id,case_id,title,created_at) VALUES(?,?,?,?,?)',(i,u['id'],b.case_id,b.title,S.now()));audit(d,u,'chat_created',i)
+    return {'id':i,'title':b.title,'case_id':b.case_id}
+@app.get('/api/chats/{i}')
+def chat(i:str,u=Depends(user)):
+    with S.db() as d:
+        c=get_chat(d,i,u);c['messages']=d.all('SELECT * FROM messages WHERE chat_id=? ORDER BY created_at,id',(i,))
+        for m in c['messages']:m['text']=S.decrypt(m['text'])
+        return c
+@app.delete('/api/chats/{i}',status_code=204)
+def remove_chat(i:str,u=Depends(writer)):
+    with S.db() as d:
+        get_chat(d,i,u);d.run('DELETE FROM messages WHERE chat_id=?',(i,));d.run('DELETE FROM chats WHERE id=?',(i,));audit(d,u,'chat_deleted',i)
+@app.post('/api/chats/{i}/messages')
+def message(i:str,b:Msg,u=Depends(writer)):
+    if b.external:limit('ai:'+u['id'],20,3600)
+    with S.db() as d:
+        c=get_chat(d,i,u);claims,ev=records(d,c['case_id'],u) if c['case_id'] else ([],[])
+        if b.external and (not c['case_id'] or not consent(d,c['case_id'],'external_ai')):error(403,'External chat requires case-linked consent')
+        previous=d.all('SELECT role,text FROM messages WHERE chat_id=? ORDER BY created_at DESC LIMIT 6',(i,))
+        ctx=[{'role':x['role'],'text':S.decrypt(x['text'])[:1500]} for x in reversed(previous)]
+        result=brain.analyze(d,claims,ev,'research',b.language,b.text,b.external,ctx)
+    ai=result['provider']
+    if ai['mode']=='provider':
+        answer='\n\n'.join(k.replace('_',' ').title()+':\n'+'\n'.join('- '+x['text']+(' ['+', '.join(x['refs'])+']' if x['refs'] else '') for x in v) for k,v in ai['suggestions'].items())
+    else:
+        pre='Jibu la ndani linalotumia maarifa yaliyohifadhiwa; si majibu ya LLM. ' if b.language=='sw' else 'Local knowledge retrieval, not a live LLM answer. '
+        snippets='\n\n'.join(k['title']+': '+k['content']+' ['+k['id']+']' for k in result['knowledge'][:3])
+        answer=pre+('\n\n'+snippets if snippets else '\nNo matching knowledge found.')+('\n\nPotential conflicts: '+str(len(result['baseline']['conflicts'])) if c['case_id'] else '')
+    with S.db() as d:
+        get_chat(d,i,u)
+        if b.external and not consent(d,c['case_id'],'external_ai'):error(403,'Consent withdrawn; result not saved')
+        for role,text in [('user',b.text),('assistant',answer)]:d.run('INSERT INTO messages(id,chat_id,role,text,created_at) VALUES(?,?,?,?,?)',(S.uid(),i,role,S.encrypt(text),S.now()))
+        audit(d,u,'chat_message',i)
+    return {'text':answer,'mode':ai['mode'],'references':result['references']}
+@app.get('/api/knowledge')
+def knowledge_list(u=Depends(user)):
+    with S.db() as d:
+        sql='SELECT id,title,domain,reference,license,status,version,created_at FROM knowledge_sources'
+        if u['role']!='admin':sql+=" WHERE status IN ('approved','starter')"
+        return d.all(sql+' ORDER BY created_at DESC LIMIT 500')
+@app.post('/api/knowledge',status_code=201)
+def add_knowledge(b:SourceIn,u=Depends(admin)):
+    with S.db() as d:
+        i=knowledge.add(d,b.title,b.domain,b.reference,b.license,b.content);audit(d,u,'knowledge_created',i);return {'id':i,'status':'pending'}
+@app.get('/api/knowledge/{i}')
+def knowledge_detail(i:str,u=Depends(user)):
+    with S.db() as d:
+        r=d.one('SELECT * FROM knowledge_sources WHERE id=?',(i,))
+        if not r or (u['role']!='admin' and r['status'] not in ('approved','starter')):error(404,'Source not found')
+        return r
+def knowledge_snapshot(d,i):
+    old=d.one('SELECT * FROM knowledge_sources WHERE id=?',(i,))
+    if not old:error(404,'Source not found')
+    d.run('INSERT INTO knowledge_versions(id,source_id,version,snapshot,created_at) VALUES(?,?,?,?,?)',(S.uid(),i,old['version'],json.dumps(old,ensure_ascii=False),S.now()))
+    return old
+@app.get('/api/knowledge/{i}/versions')
+def knowledge_versions(i:str,u=Depends(admin)):
+    with S.db() as d:return d.all('SELECT id,version,created_at FROM knowledge_versions WHERE source_id=? ORDER BY version DESC',(i,))
+@app.put('/api/knowledge/{i}')
+def knowledge_revision(i:str,b:SourceIn,u=Depends(admin)):
+    with S.db() as d:
+        old=knowledge_snapshot(d,i);d.run('UPDATE knowledge_sources SET title=?,domain=?,reference=?,license=?,content=?,status=?,version=? WHERE id=?',(b.title,b.domain,b.reference,b.license,b.content,'pending',old['version']+1,i))
+        d.run('DELETE FROM knowledge_chunks WHERE source_id=?',(i,))
+        for n,c in enumerate(knowledge.chunks(b.content)):d.run('INSERT INTO knowledge_chunks(id,source_id,ordinal,content) VALUES(?,?,?,?)',(S.uid(),i,n,c))
+        audit(d,u,'knowledge_revised',i)
+    return {'status':'pending','version':old['version']+1}
+@app.post('/api/knowledge/{i}/restore/{revision}')
+def knowledge_restore(i:str,revision:str,u=Depends(admin)):
+    with S.db() as d:
+        old=knowledge_snapshot(d,i);r=d.one('SELECT snapshot FROM knowledge_versions WHERE source_id=? AND id=?',(i,revision))
+        if not r:error(404,'Version not found')
+        b=json.loads(r['snapshot']);d.run('UPDATE knowledge_sources SET title=?,domain=?,reference=?,license=?,content=?,status=?,version=? WHERE id=?',(b['title'],b['domain'],b['reference'],b['license'],b['content'],'pending',old['version']+1,i))
+        d.run('DELETE FROM knowledge_chunks WHERE source_id=?',(i,))
+        for n,c in enumerate(knowledge.chunks(b['content'])):d.run('INSERT INTO knowledge_chunks(id,source_id,ordinal,content) VALUES(?,?,?,?)',(S.uid(),i,n,c))
+        audit(d,u,'knowledge_restored',i)
+    return {'status':'pending','version':old['version']+1}
+@app.post('/api/knowledge/{i}/status')
+def knowledge_status(i:str,b:SourceStatus,u=Depends(admin)):
+    with S.db() as d:
+        knowledge_snapshot(d,i)
+        d.run('UPDATE knowledge_sources SET status=?,version=version+1 WHERE id=?',(b.status,i));audit(d,u,'knowledge_reviewed',i,b.status)
+    return {'status':b.status}
+@app.get('/api/knowledge/search/query')
+def search(q:str='',u=Depends(user)):
+    with S.db() as d:return knowledge.retrieve(d,q[:2000],limit=10)
+@app.get('/api/admin/audit')
+def audits(u=Depends(admin)):
+    with S.db() as d:return d.all('SELECT * FROM tia_audit ORDER BY created_at DESC LIMIT 300')
+@app.get('/api/admin/system')
+def system(u=Depends(admin)):
+    return {'engine':brain.VERSION,'provider_configured':bool(os.getenv('OPENAI_API_KEY')),'provider_model':os.getenv('OPENAI_MODEL','gpt-4.1-mini'),'database':'postgresql' if S.POSTGRES else 'sqlite','modules':brain.MODULES,'modes':list(brain.MODES),'media_tools':{k:bool(__import__('shutil').which(k)) for k in ('ffmpeg','ffprobe','tesseract')}}
+@app.post('/api/admin/evaluate')
+def evaluate(u=Depends(admin)):
+    from .evaluation import run
+    result=run()
+    with S.db() as d:d.run('INSERT INTO evaluation_runs(id,actor,result,created_at) VALUES(?,?,?,?)',(S.uid(),u['id'],json.dumps(result),S.now()));audit(d,u,'evaluation_run')
+    return result
+@app.get('/api/admin/evaluations')
+def evaluation_history(u=Depends(admin)):
+    with S.db() as d:
+        rows=d.all('SELECT * FROM evaluation_runs ORDER BY created_at DESC LIMIT 30')
+        for r in rows:r['result']=json.loads(r['result'])
+        return rows
