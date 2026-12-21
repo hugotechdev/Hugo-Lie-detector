@@ -1,0 +1,2 @@
+# Optional, separately validated deployment with locally supplied .task assets.
+mediapipe>=0.10.21,<0.11
