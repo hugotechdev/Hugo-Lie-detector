@@ -9,11 +9,17 @@ shutil.copy(src/'lib'/'main.dart',dest/'lib'/'main.dart')
 # Remove the template counter test (not applicable to this project).
 test=dest/'test'/'widget_test.dart'
 if test.exists():test.unlink()
+(dest/'test').mkdir(exist_ok=True)
+shutil.copy(src/'test'/'version_test.dart',dest/'test'/'version_test.dart')
 manifest=dest/'android'/'app'/'src'/'main'/'AndroidManifest.xml'
 if manifest.exists():
     ns='http://schemas.android.com/apk/res/android';ET.register_namespace('android',ns)
     tree=ET.parse(manifest);root=tree.getroot()
-    ET.SubElement(root,'uses-permission',{f'{{{ns}}}name':'android.permission.INTERNET'})
+    for permission in ('INTERNET','RECORD_AUDIO','CAMERA'):
+        if not any(x.get(f'{{{ns}}}name')=='android.permission.'+permission for x in root.findall('uses-permission')):
+            ET.SubElement(root,'uses-permission',{f'{{{ns}}}name':'android.permission.'+permission})
+    for feature in ('android.hardware.camera','android.hardware.microphone'):
+        ET.SubElement(root,'uses-feature',{f'{{{ns}}}name':feature,f'{{{ns}}}required':'false'})
     app=root.find('application');app.set(f'{{{ns}}}label','Hugo Lie Detector');app.set(f'{{{ns}}}usesCleartextTraffic','false')
     tree.write(manifest,encoding='utf-8',xml_declaration=True)
     # Use project launcher icon for every standard density; preserve adaptive icon config if template adds it.
@@ -26,6 +32,8 @@ plist=dest/'ios'/'Runner'/'Info.plist'
 if plist.exists():
     with plist.open('rb') as f: info=plistlib.load(f)
     info['CFBundleDisplayName']='Hugo Lie Detector'
+    info['NSMicrophoneUsageDescription']='Record an interview only with informed permission.'
+    info['NSCameraUsageDescription']='Record interview video only with informed permission.'
     with plist.open('wb') as f:plistlib.dump(info,f)
 
 # Replace iOS template icon images with the Hugo Lie Detector application icon.

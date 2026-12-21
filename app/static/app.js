@@ -2,7 +2,7 @@
 const $=id=>document.getElementById(id);
 let auth=null,csrf='',lang=localStorage.getItem('tia-language')||'sw',screen='dashboard',selected=null,cases=[],activeChat=null,activeInterview=null,activeResult=null,preferredFocus='all',renderVersion=0,recorder=null,stream=null,recorded=null;
 const L=(en,sw)=>lang==='sw'?sw:en;
-const nav=[['dashboard','⌂','Dashboard','Dashibodi'],['chat','◉','AI Assistant','Msaidizi wa AI'],['cases','▱','My Cases','Kesi zangu'],['interviews','▤','Interviews','Mahojiano'],['evidence','▧','Evidence','Ushahidi'],['analysis','✦','AI Analysis','Akili ya AI'],['reports','▣','Reports','Ripoti'],['knowledge','▥','Knowledge Base','Maarifa'],['account','⚙','Account','Akaunti'],['admin','⌘','Administration','Usimamizi']];
+const nav=[['dashboard','⌂','Home','Mwanzo'],['chat','◉','AI Assistant','Msaidizi wa AI'],['cases','▱','My Cases','Kesi zangu'],['interviews','▤','Interviews','Mahojiano'],['evidence','▧','Evidence','Ushahidi'],['analysis','✦','AI Analysis','Akili ya AI'],['reports','▣','Reports','Ripoti'],['knowledge','▥','Knowledge Base','Maarifa'],['account','⚙','Account','Akaunti'],['admin','⌘','Administration','Usimamizi']];
 const titleFor=v=>{const n=nav.find(x=>x[0]===v);return n?L(n[2],n[3]):v};
 const el=(tag,cls,text)=>{const x=document.createElement(tag);if(cls)x.className=cls;if(text!==undefined&&text!==null)x.textContent=String(text);return x};
 const add=(parent,...children)=>{for(const c of children.flat()){if(c!==undefined&&c!==null)parent.append(typeof c==='string'?document.createTextNode(c):c)}return parent};
@@ -39,69 +39,37 @@ function showLogin(){stopRecording();if('speechSynthesis' in window)speechSynthe
 function translateLogin(){document.documentElement.lang=lang;$('loginHeading').textContent=L('Welcome back','Karibu tena');$('loginSub').textContent=L('Sign in to your private workspace.','Ingia kwenye akaunti yako.');$('userLabel').textContent=L('Username','Jina la mtumiaji');$('passLabel').textContent=L('Password','Nenosiri');$('otpLabel').textContent=L('Authenticator code (if enabled)','Authenticator code (ikiwa imewashwa)');$('signIn').textContent=L('Sign in','Ingia')}
 async function start(){auth=await api('/api/auth/me');csrf=auth.csrf;lang=auth.language||lang;localStorage.setItem('tia-language',lang);$('login').hidden=true;$('workspace').hidden=false;$('userName').textContent=auth.username;$('userAvatar').textContent=Array.from(auth.username.trim()).slice(0,2).join('').toUpperCase();$('topUser').textContent=auth.username.toUpperCase();$('userRole').textContent=auth.role;await refreshCases();screen='dashboard';render()}
 async function refreshCases(){cases=await api('/cases');if(selected&&!cases.some(c=>c.id===selected)){selected=null;activeResult=null} }
-function navButton(n,mobile=false){const b=btn('',()=>go(n[0]),mobile?'':'nav-item');add(b,h('span',n[1],'nav-icon'),h('span',L(n[2],n[3])));if(screen===n[0])b.classList.add('active');b.setAttribute('aria-current',screen===n[0]?'page':'false');return b}
-function navigation(){const n=$('navigation');n.replaceChildren();n.append(h('div',L('Workspace','Sehemu ya kazi'),'nav-group'));n.append(navButton(nav[0]));if(!readonly())n.append(add(btn('',newCase,'nav-item'),h('span','⊕','nav-icon'),h('span',L('New Case','Kesi mpya'))));for(const item of [nav[2],nav[3],nav[4],nav[5],nav[6],nav[7],nav[1]])n.append(navButton(item));n.append(h('div',L('System','Mfumo'),'nav-group'));n.append(navButton(nav[8]));if(auth.role==='admin')n.append(navButton(nav[9]));$('bottomNav').replaceChildren(...[nav[0],nav[1],nav[2],nav[6]].map(x=>navButton(x,true)));$('breadcrumb').textContent=screen==='dashboard'?'INTELLIGENCE WORKSPACE':titleFor(screen);$('logout').textContent=L('Log out','Ondoka');$('language').textContent=lang==='sw'?'SW / EN':'EN / SW';document.documentElement.lang=lang}
-function go(v){stopRecording();if('speechSynthesis' in window)speechSynthesis.cancel();screen=v;$('sidebar').classList.remove('open');render();window.scrollTo(0,0)}
+function navButton(n,mobile=false){const b=btn('',()=>go(n[0],n[0]==='cases'),mobile?'':'nav-item');add(b,h('span',n[1],'nav-icon'),h('span',L(n[2],n[3])));if(screen===n[0])b.classList.add('active');b.setAttribute('aria-current',screen===n[0]?'page':'false');return b}
+function navigation(){const n=$('navigation');n.replaceChildren();n.append(h('div',L('Workspace','Sehemu ya kazi'),'nav-group'));n.append(navButton(nav[0]));if(!readonly())n.append(add(btn('',newCase,'nav-item'),h('span','⊕','nav-icon'),h('span',L('New Case','Kesi mpya'))));for(const item of [nav[2],nav[3],nav[4],nav[5],nav[6],nav[7],nav[1]])n.append(navButton(item));n.append(h('div',L('System','Mfumo'),'nav-group'));n.append(navButton(nav[8]));if(auth.role==='admin')n.append(navButton(nav[9]));n.append(add(btn('',async()=>{await api('/api/auth/logout','POST',{});showLogin()},'nav-item mobile-logout'),h('span','↗','nav-icon'),h('span',L('Log out','Ondoka'))));$('bottomNav').replaceChildren(...[nav[0],nav[3],nav[2],nav[6]].map(x=>navButton(x,true)),add(btn('',()=>$('sidebar').classList.toggle('open')),h('span','☰','nav-icon'),h('span',L('Menu','Menyu'))));$('breadcrumb').textContent=screen==='dashboard'?'HUGO LIE DETECTOR':titleFor(screen);$('logout').textContent=L('Log out','Ondoka');$('language').textContent=lang==='sw'?'SW / EN':'EN / SW';document.documentElement.lang=lang}
+function go(v,resetCase=false){if((stream||liveSession||recorded)&&!confirm(L('Leave this session? Unsaved recording or live text may be lost.','Ondoka kwenye kipindi? Rekodi au maandishi ambayo hayajahifadhiwa yanaweza kupotea.')))return;stopRecording();if(resetCase){selected=null;activeInterview=null}if('speechSynthesis' in window)speechSynthesis.cancel();screen=v;$('sidebar').classList.remove('open');render();window.scrollTo(0,0)}
 async function render(){if(!auth)return;if(stream||liveSession)stopRecording();const version=++renderVersion;navigation();$('view').replaceChildren(empty(L('Loading…','Inapakia…')));try{const content=await views[screen]();if(version===renderVersion&&auth)$('view').replaceChildren(...(Array.isArray(content)?content:[content]).filter(Boolean))}catch(e){if(version===renderVersion&&auth)$('view').replaceChildren(notice(e.message))}}
 async function newCase(){modal(L('New investigation','Uchunguzi mpya'),form([field('title',L('Case title','Jina la kesi'),'text',{required:true,max:150}),field('description',L('Description','Maelezo'),'textarea',{max:2500})],L('Create case','Unda kesi'),async data=>{const c=await api('/cases','POST',data);await refreshCases();selected=c.id;activeResult=null;closeModal();go('cases');toast(L('Case created','Kesi imeundwa'))}))}
 function changeCase(c){selected=c.id;activeResult=null;activeInterview=null;go('cases')}
-const premiumTools=[
- ['investigation','blue','⌕','Investigation Analysis','Uchambuzi wa uchunguzi','Examine facts, claims and evidence.','Chunguza ukweli unaodaiwa, kauli na ushahidi.'],
- ['psychology','violet','◉','Psychological Insights','Maarifa ya kisaikolojia','Explore communication and reported feelings.','Chambua mawasiliano na hisia zilizoelezwa.'],
- ['spiritual','green','✧','Spiritual Reflection','Tafakari ya kiroho','Explore values, conscience and meaning.','Tafakari maadili, dhamiri na maana.'],
- ['reasoning','amber','⚖','Reasoning & Report','Mantiki na ripoti','Organize findings and alternative explanations.','Panga matokeo na maelezo mbadala.']
-];
-function dashboardAnalysis(focus){preferredFocus=focus;activeResult=null;go('analysis')}
-function premiumTool(x){
- const b=btn('',()=>x[0]==='investigation'?go('cases'):dashboardAnalysis(x[0]),'premium-tool tone-'+x[1]);
- return add(b,h('span',x[2],'premium-tool-icon'),box('premium-tool-copy',h('h2',L(x[3],x[4])),p(L(x[5],x[6]))));
+function glyph(kind){
+ const shapes={audio:'<rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3m-4 0h8"/>',video:'<rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3"/>',case:'<path d="M3 7h7l2 3h9v10H3zM3 7V4h7l3 3h8v3"/>',upload:'<path d="M12 16V4m-5 5 5-5 5 5M4 15v5h16v-5"/>',report:'<path d="M5 3h10l4 4v14H5zM14 3v5h5M8 12h8m-8 4h8"/>',ai:'<path d="m12 2 2.5 7.5L22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5z"/>'};
+ // Static authored icon markup; no user-supplied content.
+ const x=el('span','focus-icon');x.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+shapes[kind]+'</svg>';return x
 }
-function selectDashboardCase(c){selected=c.id;activeResult=null;activeInterview=null;render()}
-function premiumTitle(icon,en,sw,action=null){return box('premium-title',box('row',h('span',icon,'premium-title-icon'),h('h2',L(en,sw))),action)}
-function premiumAction(icon,en,sw,fn,cls=''){return add(btn('',fn,'premium-action '+cls),h('span',icon,'premium-action-icon'),h('span',L(en,sw)))}
-function brainNode(icon,en,sw,focus,tone){return add(btn('',()=>dashboardAnalysis(focus),'brain-node tone-'+tone),h('span',icon,'brain-node-icon'),h('span',L(en,sw)))}
-function brainDiagram(){
- return box('brain-diagram',
- box('brain-side brain-left',brainNode('⌕','Investigation Intelligence','Akili ya uchunguzi','investigation','blue'),brainNode('◉','Psychological Intelligence','Akili ya kisaikolojia','psychology','violet'),brainNode('✧','Spiritual Intelligence','Akili ya kiroho','spiritual','green')),
- add(btn('',()=>dashboardAnalysis('all'),'brain-core'),h('span','AI BRAIN','brain-core-label')),
- box('brain-side brain-right',brainNode('✦','Cognitive & Reasoning','Utambuzi na mantiki','reasoning','amber'),brainNode('▤','Interview Analysis','Uchambuzi wa mahojiano','interview','cyan'),brainNode('⚖','Research & Evidence','Utafiti na ushahidi','research','rose')));
+function quickInterview(mode='audio',fixedCase=null){
+ if(readonly())return;
+ const options=[['',L('Create a new case','Unda kesi mpya')],...cases.filter(c=>c.state!=='closed').map(c=>[c.id,c.title])];
+ const caseField=field('case_id',L('Case','Kesi'),'select',{options,value:fixedCase||''});
+ const title=field('title',L('Interview title','Jina la mahojiano'),'text',{required:true,max:150,placeholder:L('e.g. Missing stock','Mf. Bidhaa zilizopotea')});
+ const f=form([caseField,title,field('objective',L('What should be clarified?','Unataka kufahamu nini?'),'textarea',{required:true,max:2000,placeholder:L('Describe the purpose of the interview','Eleza lengo la mahojiano')}),field('context',L('Context / known evidence (optional)','Muktadha / ushahidi (hiari)'),'textarea',{max:4000}),field('mode',L('Recording mode','Aina ya rekodi'),'select',{options:[['audio','Audio'],['video','Video']],value:mode})],L('Continue to recording','Endelea kurekodi'),async data=>{
+  const r=await api('/api/interviews/quick','POST',{...data,case_id:data.case_id||null});await refreshCases();selected=r.case_id;activeInterview=r.id;activeResult=null;closeModal();go('interviews')
+ });
+ modal(mode==='video'?L('Video interview','Mahojiano ya video'):L('Audio interview','Mahojiano ya sauti'),f)
 }
+function launchTile(kind,en,sw,subEn,subSw,fn,cls=''){return add(btn('',fn,'launch-tile '+cls),glyph(kind),box('launch-copy',h('strong',L(en,sw)),h('small',L(subEn,subSw))),h('span','›','launch-arrow'))}
+function fold(title,contents,open=false){const d=el('details','focus-fold');d.open=open;return add(d,h('summary',title),box('fold-body',contents))}
 async function dashboard(){
  if(!selected&&cases.length)selected=cases[0].id;
- const selectedCase=cases.find(c=>c.id===selected);
- let r=null;
- if(selectedCase)r=await api('/cases/'+selectedCase.id+'/report');
- const count=r?.metrics?.statements??0, reviewed=r?.summary?.reviewed??0;
- const pct=count?Math.min(100,Math.round(reviewed/count*100)):0;
- const ring=box('review-ring',box('review-ring-inner',h('strong',count?pct+'%':'—'),p(L('Statements reviewed','Kauli zilizohakikiwa'))));
- if(ring.style)ring.style.setProperty('--review-pct',pct+'%');
- const stat=(en,sw,value,cls='')=>box('premium-stat',h('span',L(en,sw)),h('strong',r?value:'—',cls));
- const summary=box('premium-summary',box('premium-stats',
- stat('Total statements','Jumla ya kauli',count),
- stat('Potential conflicts','Tofauti zinazowezekana',r?.metrics.potential_conflicts,'stat-amber'),
- stat('Evidence-supported','Zenye ushahidi',r?.metrics.supported,'stat-green'),
- stat('Unverified','Hazijahakikiwa',r?.metrics.unverified)),ring);
- const list=cases.length?box('premium-case-list',cases.slice(0,3).map(c=>{
- const date=c.created_at?c.created_at.slice(0,10):'';
- const b=btn('',()=>selectDashboardCase(c),'premium-case-row'+(c.id===selected?' selected':''));
- return add(b,h('span','▤','premium-case-icon'),box('premium-case-name',h('strong',c.title),h('small',c.description||L('Investigation','Uchunguzi'))),tag(c.state==='closed'?L('Closed','Imefungwa'):L('Open','Wazi'),c.state==='closed'?'ok':''),h('time',date),h('span','›','premium-case-arrow'));
- })):box('premium-empty',h('span','▱','premium-empty-icon'),h('strong',L('No cases yet','Hakuna kesi bado')),p(L('Your investigations will appear here.','Uchunguzi wako utaonekana hapa.')));
- return [
- box('hero premium-hero',box('premium-hero-copy',h('h1',L('Welcome to Hugo Lie Detector','Karibu Hugo Lie Detector')),p(L('Your AI workspace for investigation, reflection and evidence-based reasoning.','Sehemu yako ya uchunguzi, tafakari na mantiki inayotegemea ushahidi.')))),
- box('premium-tools',premiumTools.map(premiumTool)),
- box('premium-mid',
- box('panel premium-panel premium-recent',premiumTitle('▱','Recent Cases','Kesi za karibuni',btn(L('View all →','Ona zote →'),()=>go('cases'),'text-button')),list),
- box('panel premium-panel',premiumTitle('ϟ','Quick Actions','Vitendo vya haraka'),box('premium-actions',
- readonly()?null:premiumAction('+','Start New Case','Anzisha kesi mpya',newCase),
- premiumAction('◉','Open Interviews','Fungua mahojiano',()=>go('interviews')),
- premiumAction('⇧',readonly()?'View Evidence':'Upload Evidence',readonly()?'Ona ushahidi':'Pakia ushahidi',()=>go('evidence')),
- premiumAction('▤','Open Reports','Fungua ripoti',()=>go('reports'),'action-violet')))),
- box('premium-bottom',
- box('panel premium-panel premium-brain',premiumTitle('✦','AI Intelligence Modules','Vitengo vya akili ya AI'),brainDiagram()),
- box('panel premium-panel premium-report',premiumTitle('▥','Case Summary','Muhtasari wa kesi'),h('p',selectedCase?selectedCase.title:L('Select or create a case to continue.','Chagua au unda kesi kuendelea.'),'premium-case-context'),summary,
- btn(selectedCase?L('View Full Report →','Tazama ripoti kamili →'):L('View Cases →','Tazama kesi →'),()=>go(selectedCase?'reports':'cases'),'premium-report-button'))),
- p(L('AI findings require human review and do not establish lying, guilt or a mental health condition.','Matokeo ya AI yanahitaji uhakiki wa binadamu; hayathibitishi uongo, hatia wala hali ya afya ya akili.'),'premium-disclaimer')
- ];
+ const list=cases.length?box('focus-cases',cases.slice(0,4).map(c=>add(btn('',()=>changeCase(c),'focus-case'),glyph('case'),box('launch-copy',h('strong',c.title),h('small',(c.created_at||'').slice(0,10))),tag(c.state==='closed'?L('Closed','Imefungwa'):L('Open','Wazi'),c.state==='closed'?'':'ok'),h('span','›','launch-arrow')))):empty(L('No cases yet','Hakuna kesi bado'));
+ return [heading(L('Home','Mwanzo')),readonly()?null:box('record-launch',launchTile('audio','Record audio','Rekodi sauti','Microphone interview','Mahojiano kwa maikrofoni',()=>quickInterview('audio'),'record-audio'),launchTile('video','Record video','Rekodi video','Camera interview','Mahojiano kwa kamera',()=>quickInterview('video'),'record-video')),
+ box('quick-launch',readonly()?null:launchTile('case','New case','Kesi mpya','Create case','Unda kesi',newCase),launchTile('upload',readonly()?'Evidence':'Upload evidence',readonly()?'Ushahidi':'Pakia ushahidi','','',()=>go('evidence')),launchTile('report','Reports','Ripoti','','',()=>go('reports')),launchTile('ai','AI Assistant','Msaidizi wa AI','','',()=>go('chat'))),
+ box('panel focus-recent',box('premium-title',h('h2',L('Recent cases','Kesi za karibuni')),btn(L('View all','Ona zote'),()=>{selected=null;go('cases')},'text-button')),list),
+ box('panel focus-recent',box('premium-title',h('h2',L('Interviews','Mahojiano')),btn(L('Open sessions','Fungua vipindi'),()=>go('interviews'),'text-button')),p(L('Continue a saved interview or review recordings.','Endelea na mahojiano au hakiki rekodi.'),'muted small')),
+ p(L('Review evidence before drawing conclusions. AI does not establish lying or guilt.','Hakiki ushahidi kabla ya hitimisho. AI haithibitishi uongo au hatia.'),'premium-disclaimer')];
 }
 async function shareModal(cid){
  const rows=await api('/cases/'+cid+'/access');
@@ -130,7 +98,21 @@ async function investigations(){
  return [controls,panel(c.title,p(c.description||L('No description.','Hakuna maelezo.'),'muted'),box('row',tag(c.state,'ok'),actions)),box('metrics',metric(L('Statements','Kauli'),r.metrics.statements),metric(L('Evidence','Ushahidi'),r.metrics.evidence),metric(L('Potential conflicts','Tofauti zinazowezekana'),r.metrics.potential_conflicts)),panel(L('Statements & sources','Kauli na vyanzo'),box('row',addStatement),statements.length?box('stack',statements):empty(L('Add the first statement.','Ongeza kauli ya kwanza.'))),box('row',btn(L('Open AI analysis','Fungua uchambuzi wa AI'),()=>go('analysis'),'primary'),btn(L('Evidence','Ushahidi'),()=>go('evidence')),btn(L('Reports','Ripoti'),()=>go('reports')))];
 }
 function reviewModal(path,status,options){modal(L('Human review','Ukaguzi wa binadamu'),form([field('status',L('Status','Hali'),'select',{value:status,options}),field('reason',L('Reason and supporting source','Sababu na chanzo'),'textarea',{required:true,max:2000})],L('Save review','Hifadhi uhakiki'),async data=>{await api(path,'POST',data);activeResult=null;closeModal();render()}))}
-function consentCard(cid,c){return panel(L('Privacy & consent','Faragha na ridhaa'),p(L('Record informed permission before collecting media or sending case data to an external AI provider. A checkbox is not independent proof of consent.','Hifadhi ridhaa kabla ya kukusanya rekodi au kutuma data kwa AI ya nje. Rekodi hii si uthibitisho huru wa ridhaa.')),box('row',tag('Media: '+(c.media?'Granted':'Not granted'),c.media?'ok':'warn'),tag('External AI: '+(c.external_ai?'Granted':'Not granted'),c.external_ai?'ok':'warn')),writeBtn(L('Manage consent','Simamia ridhaa'),()=>modal(L('Record consent decision','Hifadhi uamuzi wa ridhaa'),form([field('scope',L('Scope','Eneo'),'select',{options:[['media',L('Recording / media','Rekodi / media')],['external_ai',L('External AI processing','AI ya nje')]]}),field('granted',L('Permission granted (uncheck to withdraw)','Ridhaa imetolewa (ondoa tiki kuifuta)'),'checkbox',{value:false}),field('statement',L('Who consented, scope and explanation','Nani ameridhia, upeo wa ridhaa na maelezo'),'textarea',{required:true,max:2000})],L('Save decision','Hifadhi uamuzi'),async data=>{await api('/cases/'+cid+'/consents','POST',data);closeModal();render()}))),c.history.length?muted(L('Recorded decisions: ','Maamuzi yaliyohifadhiwa: ')+c.history.length):null)}
+function consentCard(cid,c){return panel(L('Privacy & consent','Faragha na ridhaa'),muted(L('Record informed permission before recording or sending data to external AI.','Hifadhi ridhaa kabla ya kurekodi au kutuma data kwa AI ya nje.')),box('row',tag('Media: '+(c.media?'Granted':'Not granted'),c.media?'ok':'warn'),tag('External AI: '+(c.external_ai?'Granted':'Not granted'),c.external_ai?'ok':'warn')),writeBtn(L('Manage consent','Simamia ridhaa'),()=>modal(L('Record consent decision','Hifadhi uamuzi wa ridhaa'),form([field('scope',L('Scope','Eneo'),'select',{options:[['media',L('Recording / media','Rekodi / media')],['external_ai',L('External AI processing','AI ya nje')]]}),field('granted',L('Permission granted (uncheck to withdraw)','Ridhaa imetolewa (ondoa tiki kuifuta)'),'checkbox',{value:false}),field('statement',L('Who consented, scope and explanation','Nani ameridhia, upeo wa ridhaa na maelezo'),'textarea',{required:true,max:2000})],L('Save decision','Hifadhi uamuzi'),async data=>{await api('/cases/'+cid+'/consents','POST',data);closeModal();render()}))),c.history.length?muted(L('Recorded decisions: ','Maamuzi yaliyohifadhiwa: ')+c.history.length):null)}
+function interviewConsent(cid,c){
+ if(readonly()||c.media)return consentCard(cid,c);
+ return panel(L('Recording permission','Ridhaa ya kurekodi'),muted(L('Explain recording and optional external AI processing to every participant. Record their informed decision.','Eleza kuhusu kurekodi na AI ya nje kwa washiriki wote. Hifadhi uamuzi wao wa ridhaa.')),
+ btn(L('Record consent & continue','Hifadhi ridhaa na endelea'),()=>modal(L('Recording permission','Ridhaa ya kurekodi'),form([
+ field('media',L('Everyone has agreed to audio/video recording','Kila mshiriki ameridhia kurekodi sauti/video'),'checkbox',{required:true}),
+ field('external',L('Everyone has separately agreed to external AI transcription/processing (optional)','Kila mshiriki ameridhia pia AI ya nje (hiari)'),'checkbox'),
+ field('statement',L('Who consented and what was explained?','Nani ameridhia na ameelezwa nini?'),'textarea',{required:true,max:2000})
+ ],L('Save permission','Hifadhi ridhaa'),async data=>{
+ if(!data.media)throw Error(L('Recording permission is required','Ridhaa ya kurekodi inahitajika'));
+ await api('/cases/'+cid+'/consents','POST',{scope:'media',granted:true,statement:data.statement});
+ if(data.external)await api('/cases/'+cid+'/consents','POST',{scope:'external_ai',granted:true,statement:data.statement});
+ closeModal();render()
+ })),'primary'),fold(L('Manage existing decisions','Simamia maamuzi yaliyopo'),consentCard(cid,c)));
+}
 let recordingEpoch=0, audioMeterContext=null, meterTimer=null, recordingTimer=null;
 function stopMeter(){
  if(meterTimer!==null)clearInterval(meterTimer);meterTimer=null;
@@ -144,14 +126,14 @@ function stopRecording(){
  if(recorder&&recorder.state!=='inactive'){recorder.ondataavailable=null;recorder.onstop=null;recorder.stop()}
  if(stream)stream.getTracks().forEach(x=>x.stop());recorder=null;stream=null;recorded=null
 }
-function recorderPanel(cid,c,interviewId=null){
+function recorderPanel(cid,c,interviewId=null,mode='audio',onSaved=null){
  if(!c.media||readonly())return null;
  const info=muted(L('Use the phone microphone or an external microphone selected by your device. Maximum 90 seconds per clip.','Tumia maikrofoni ya simu au ya nje iliyochaguliwa na kifaa. Hadi sekunde 90 kwa kipande.'));
  const preview=el('video','interview-preview');preview.autoplay=true;preview.muted=true;preview.playsInline=true;preview.hidden=true;
  const live=muted(L('Audio level: waiting','Kiwango cha sauti: inasubiri'));
  const recordingRole=field('recording_role',L('Clip type','Aina ya kipande'),'select',{options:[['answer',L('Interview answer','Jibu la mahojiano')],['baseline',L('Reference sample','Sampuli ya rejea')]]});
- const startBtn=btn(L('Start audio','Anza sauti'),()=>begin(false),'primary');
- const videoBtn=btn(L('Start video','Anza video'),()=>begin(true));
+ const startBtn=btn(L('Start audio','Anza sauti'),()=>begin(false),mode==='audio'?'primary':'outline');
+ const videoBtn=btn(L('Start video','Anza video'),()=>begin(true),mode==='video'?'primary':'outline');
  const stopBtn=btn(L('Stop','Simamisha'),()=>{if(recorder&&recorder.state==='recording')recorder.stop()});stopBtn.disabled=true;
  async function saveClip(transcribeNow=false){
   if(!recorded)return;
@@ -162,9 +144,9 @@ function recorderPanel(cid,c,interviewId=null){
   recorded=null;uploadBtn.disabled=true;if(transcribeBtn)transcribeBtn.disabled=true;
   toast(L('Recording saved','Rekodi imehifadhiwa'));
   try{
-    if(transcribeNow){const d=await api('/cases/'+cid+'/evidence/'+r.id+'/diarize','POST',{language:lang});await render();modal(L('Review machine transcript','Hakiki maandishi ya mashine'),box('stack',notice(d.notice),d.segments.length?d.segments.map(z=>box('module',muted(z.speaker+' · '+z.start.toFixed(1)+'s'),p(z.text))):p(d.text),p(L('Open the saved recording and select a reviewed response for the copilot.','Fungua rekodi iliyohifadhiwa na uchague jibu lililohakikiwa kwa msaidizi wa AI.'))))}
-    else await render();
-  }catch(e){await render();throw e}
+    if(transcribeNow){const d=await api('/cases/'+cid+'/evidence/'+r.id+'/diarize','POST',{language:lang});if(onSaved)await onSaved();else await render();modal(L('Review machine transcript','Hakiki maandishi ya mashine'),box('stack',notice(d.notice),d.segments.length?d.segments.map(z=>box('module',muted(z.speaker+' · '+z.start.toFixed(1)+'s'),p(z.text))):p(d.text),p(L('Open the saved recording and select a reviewed response for the copilot.','Fungua rekodi iliyohifadhiwa na uchague jibu lililohakikiwa kwa msaidizi wa AI.'))))}
+    else if(onSaved){await onSaved();info.textContent=L('Recording saved','Rekodi imehifadhiwa')}else await render();
+  }catch(e){if(onSaved)await onSaved();else await render();throw e}
  }
  const uploadBtn=btn(L('Save recording','Hifadhi rekodi'),()=>saveClip(),'primary');uploadBtn.disabled=true;
  const transcribeBtn=interviewId&&c.external_ai?btn(L('Save & transcribe clip','Hifadhi na andika kipande'),()=>saveClip(true)):null;if(transcribeBtn)transcribeBtn.disabled=true;
@@ -200,10 +182,10 @@ function recorderPanel(cid,c,interviewId=null){
      meterTimer=setInterval(()=>{analyser.getFloatTimeDomainData(data);const rms=Math.sqrt(data.reduce((sum,v)=>sum+v*v,0)/data.length);live.textContent=L('Live input level: ','Kiwango cha sauti sasa: ')+Math.round(20*Math.log10(Math.max(rms,.000001)))+' dBFS'},350)
     }
    }catch(_){live.textContent=L('Live level unavailable; recording continues.','Kipimo cha moja kwa moja hakipatikani; rekodi inaendelea.')}
-   info.textContent=L('● Recording in progress','● Inarekodi');videoBtn.disabled=true;stopBtn.disabled=false;uploadBtn.disabled=true;if(transcribeBtn)transcribeBtn.disabled=true
+   info.textContent=L('● Recording in progress','● Inarekodi');startBtn.disabled=true;videoBtn.disabled=true;stopBtn.disabled=false;uploadBtn.disabled=true;if(transcribeBtn)transcribeBtn.disabled=true
   }catch(e){stopRecording();throw e}
  }
- return panel(L('Consent-based recording','Kurekodi kwa ridhaa'),info,interviewId?recordingRole:null,preview,live,box('media-actions',startBtn,videoBtn,stopBtn,uploadBtn,transcribeBtn));
+ return panel(L('Record interview','Rekodi mahojiano'),box('record-status',glyph(mode==='video'?'video':'audio'),box('stack-tight',info,live)),box('media-actions',mode==='video'?videoBtn:startBtn,mode==='video'?startBtn:videoBtn,stopBtn,uploadBtn,transcribeBtn),preview,interviewId?fold(L('Recording options','Chaguo za rekodi'),recordingRole):null);
 }
 async function evidenceView(){
  const hdr=heading(titleFor('evidence'),L('Source documents, recordings and review.','Nyaraka, rekodi na uhakiki.'),[selectCase()]);
@@ -273,7 +255,7 @@ function liveTranscriptionPanel(cid,i,c,answerForm){
    if(session.closed||liveSession!==session){if(!shared)session.mic.getTracks().forEach(t=>t.stop());return}
    session.context=new AudioContext();
    await session.context.resume();
-   await session.context.audioWorklet.addModule('/assets/live-pcm.js?v=3.2.0');
+   await session.context.audioWorklet.addModule('/assets/live-pcm.js?v=3.3.0');
    if(session.closed)return;
    const url=new URL('/cases/'+encodeURIComponent(cid)+'/interviews/'+encodeURIComponent(i)+'/live-transcription',location.href);
    url.protocol=location.protocol==='https:'?'wss:':'ws:';
@@ -317,30 +299,35 @@ function liveTranscriptionPanel(cid,i,c,answerForm){
    ws.onclose=()=>cleanup(L('Connection closed; review any drafts','Muunganisho umefungwa; hakiki rasimu'));
   }catch(e){cleanup(L('Microphone or browser unavailable','Maikrofoni au browser haipatikani'));throw e}
  }
- return panel(L('Live Streaming Transcription','Maandishi ya moja kwa moja'),p(L('Stream microphone audio to the configured provider. The live drafts are not saved automatically. No speaker identities are inferred. Start audio/video recording first if you also need the original file. Maximum five minutes per live session; a shared recording stops at its clip limit.','Tuma sauti ya maikrofoni moja kwa moja kwa AI ya nje. Rasimu hazihifadhiwi moja kwa moja wala hazitambui utambulisho wa mtu. Anza rekodi ya sauti/video kwanza kama unahitaji faili asili. Hadi dakika tano kwa session; rekodi inayoshirikiwa huisha kwenye kikomo chake.'),'muted small'),language,status,box('row',start,commit,stop),drafts);
+ return panel(L('Live Streaming Transcription','Maandishi ya moja kwa moja'),muted(L('Live text is a draft. Start recording first to retain the original clip. Max 5 minutes live / 90 seconds per shared clip.','Maandishi live ni rasimu. Anza kurekodi kwanza ili kuhifadhi faili. Dakika 5 live / sekunde 90 kwa kipande kinachoshirikiwa.')),language,status,box('row',start,commit,stop),drafts);
 }
 async function interviews(){
- const hdr=heading(L('Interview Studio','Studio ya mahojiano'),L('Set the objective, record with consent, and receive neutral follow-up questions.','Weka lengo, rekodi kwa ridhaa na pata maswali ya ufafanuzi.'),[selectCase()]);
- if(!selected)return [hdr,needCase()];const cid=selected;
+ const hdr=heading(L('Interviews','Mahojiano'),'', [selectCase(),writeBtn('+ '+L('New interview','Mahojiano mapya'),()=>quickInterview('audio',selected),'primary')]);
+ if(!selected)return [hdr,readonly()?needCase():panel(L('Start an interview','Anza mahojiano'),launchTile('audio','Record audio','Rekodi sauti','','',()=>quickInterview('audio')),launchTile('video','Record video','Rekodi video','','',()=>quickInterview('video')))];const cid=selected;
  const [inv,c]=await Promise.all([api('/cases/'+cid+'/interviews'),api('/cases/'+cid+'/consents')]);
- const create=writeBtn('+ '+L('New interview','Mahojiano mapya'),()=>modal(L('Interview briefing','Maandalizi ya mahojiano'),form([
- field('title',L('Interview title','Jina la mahojiano'),'text',{required:true,max:150}),
- field('objective',L('What should be clarified?','Lengo la uchunguzi'),'textarea',{required:true,max:2000}),
- field('context',L('Context and known evidence','Muktadha na ushahidi uliopo'),'textarea',{max:4000}),
- field('mode',L('Recording mode','Aina ya rekodi'),'select',{options:[['audio','Audio'],['video','Video']]})],L('Create session','Unda kipindi'),async data=>{const r=await api('/cases/'+cid+'/interviews','POST',data);activeInterview=r.id;closeModal();render()})),'primary');
- const ls=panel(L('Interview sessions','Vipindi vya mahojiano'),create,inv.length?box('stack',inv.map(x=>listItem(x.title,x.created_at.slice(0,10),x.objective||'',[btn(L('Open','Fungua'),()=>{stopRecording();activeInterview=x.id;render()})]))):empty(L('No interviews yet.','Hakuna mahojiano bado.')));
+ const ls=panel(L('Interview sessions','Vipindi vya mahojiano'),inv.length?box('stack',inv.map(x=>listItem(x.title,x.mode+' · '+x.created_at.slice(0,10),x.objective||'',[btn(L('Open','Fungua'),()=>{stopRecording();activeInterview=x.id;render()})]))):empty(L('No interviews yet.','Hakuna mahojiano bado.')));
  if(!activeInterview||!inv.some(x=>x.id===activeInterview))return [hdr,ls];
  const invId=activeInterview,base='/cases/'+cid+'/interviews/'+invId;
  const [detail,suggestions]=await Promise.all([api(base),api(base+'/suggestions?language='+lang)]);
  const turnList=box('stack'),suggestionList=box('stack');
  function drawTurns(ddd){turnList.replaceChildren(...ddd.turns.map(t=>box('module',h('h3',t.question),p(t.answer),muted('Claim: '+t.claim_id))))}
  let answerForm=null;
- function drawSuggestions(result){suggestionList.replaceChildren(notice(result.notice),...result.suggestions.map(x=>box('module',h('h3',x.question),muted(x.reason),readonly()?null:btn(L('Use question','Tumia swali'),()=>{const q=answerForm?.querySelector('textarea[name="question"]');if(q){q.value=x.question;q.focus()}}))))}
- if(!readonly())answerForm=form([field('question',L('Question','Swali'),'textarea',{required:true,max:1000}),field('answer',L('Answer (reviewed text)','Jibu (maandishi yaliyohakikiwa)'),'textarea',{required:true,max:5000}),field('speaker',L('Speaker label','Mhusika'),'text'),field('event_date',L('Event date','Tarehe ya tukio'),'date')],L('Save answer & update suggestions','Hifadhi jibu na sasisha maswali'),async(data,f)=>{await api(base+'/turns','POST',data);activeResult=null;f.reset();const [d,r]=await Promise.all([api(base),api(base+'/suggestions?language='+lang)]);drawTurns(d);drawSuggestions(r)});
+ function drawSuggestions(result){suggestionList.replaceChildren(muted(result.notice),...result.suggestions.map(x=>box('module',h('h3',x.question),muted(x.reason),readonly()?null:btn(L('Use question','Tumia swali'),()=>{const q=answerForm?.querySelector('textarea[name="question"]');if(q){q.value=x.question;q.focus()}}))))}
+ if(!readonly())answerForm=form([field('question',L('Question','Swali'),'textarea',{required:true,max:1000}),field('answer',L('Answer (reviewed text)','Jibu (maandishi yaliyohakikiwa)'),'textarea',{required:true,max:5000}),fold(L('Speaker and date (optional)','Mhusika na tarehe (hiari)'),box('stack',field('speaker',L('Speaker label','Mhusika'),'text'),field('event_date',L('Event date','Tarehe ya tukio'),'date')))],L('Save answer & update suggestions','Hifadhi jibu na sasisha maswali'),async(data,f)=>{await api(base+'/turns','POST',data);activeResult=null;f.reset();const [d,r]=await Promise.all([api(base),api(base+'/suggestions?language='+lang)]);drawTurns(d);drawSuggestions(r)});
  drawTurns(detail);drawSuggestions(suggestions);
- const clips=panel(L('Interview recordings','Rekodi za mahojiano'),detail.recordings?.length?detail.recordings.map(e=>listItem(e.filename,e.recording_role,e.created_at.slice(0,19),recordingActions(cid,e,c,(text,speaker)=>{if(answerForm){answerForm.querySelector('textarea[name="answer"]').value=text;answerForm.querySelector('input[name="speaker"]').value=speaker}}))):empty(L('No recordings linked to this interview.','Hakuna rekodi zilizounganishwa na mahojiano haya.')),c.media?btn(L('Compare reference and answers','Linganisha rejea na majibu'),async()=>{const r=await api(base+'/comparison');modal(L('Recording comparison','Ulinganifu wa rekodi'),box('stack',notice(r.notice),table([L('File','Faili'),L('Type','Aina'),'dBFS','Hz',L('Seconds','Sekunde'),'Δ dBFS','Δ Hz'],r.clips.map(x=>[x.filename,x.recording_role,x.rms_dbfs,x.periodic_hz??'—',x.decoded_seconds,x.delta_dbfs??'—',x.delta_hz??'—']))))}):null);
+ const clipsList=box('stack');
+ function drawClips(current){clipsList.replaceChildren(...(current.recordings?.length?current.recordings.map(e=>listItem(e.filename,e.recording_role,e.created_at.slice(0,19),recordingActions(cid,e,c,(text,speaker)=>{if(answerForm){answerForm.querySelector('textarea[name="answer"]').value=text;answerForm.querySelector('input[name="speaker"]').value=speaker}}))):[empty(L('No recordings linked to this interview.','Hakuna rekodi zilizounganishwa na mahojiano haya.'))]));}
+ drawClips(detail);
+ const clips=box('stack',clipsList,c.media?btn(L('Compare reference and answers','Linganisha rejea na majibu'),async()=>{const r=await api(base+'/comparison');modal(L('Recording comparison','Ulinganifu wa rekodi'),box('stack',notice(r.notice),table([L('File','Faili'),L('Type','Aina'),'dBFS','Hz',L('Seconds','Sekunde'),'Δ dBFS','Δ Hz'],r.clips.map(x=>[x.filename,x.recording_role,x.rms_dbfs,x.periodic_hz??'—',x.decoded_seconds,x.delta_dbfs??'—',x.delta_hz??'—']))))}):null);
  const external=c.external_ai?writeBtn(L('Request external AI questions','Omba maswali ya AI ya nje'),async()=>{if(!confirm(L('Send reviewed interview context to the configured provider?','Tuma muktadha wa mahojiano kwa AI ya nje?')))return;const r=await api(base+'/ai-questions','POST',{language:lang});if(r.suggestions.length)drawSuggestions(r);else toast(r.notice,true)}):null;
- return [hdr,box('two',ls,panel(detail.title,tag(detail.mode||'audio'),h('h3',L('Objective','Lengo')),p(detail.objective||L('Not specified','Halijawekwa')),h('h3',L('Context','Muktadha')),p(detail.context||'—'))),consentCard(cid,c),recorderPanel(cid,c,invId),box('two',box('stack',liveTranscriptionPanel(cid,invId,c,answerForm),panel(L('Interview transcript','Maandishi ya mahojiano'),turnList,answerForm)),panel(L('AI Copilot · local rules','Msaidizi wa AI · kanuni za ndani'),suggestionList,external)),clips,btn(L('Review recording and audio features','Hakiki rekodi na vipimo vya sauti'),()=>go('evidence'))].filter(Boolean);
+ const back=btn('‹ '+L('All sessions','Vipindi vyote'),()=>{activeInterview=null;go('interviews')},'text-button');
+ const context=box('session-context',box('stack-tight',back,h('h1',detail.title),muted((cases.find(x=>x.id===cid)?.title||'')+' · '+(detail.mode==='video'?'Video':'Audio'))),tag(detail.mode==='video'?'VIDEO':'AUDIO','ok'));
+ const briefing=fold(L('Interview objective & context','Lengo na muktadha'),box('stack',p(detail.objective||L('Not specified','Halijawekwa')),p(detail.context||'—')));
+ const consent=interviewConsent(cid,c);
+ const capture=readonly()||!c.media?null:box('stack focus-capture',c.media?recorderPanel(cid,c,invId,detail.mode,async()=>drawClips(await api(base))):null,c.media&&c.external_ai?liveTranscriptionPanel(cid,invId,c,answerForm):null);
+ const review=box('stack focus-review',panel(L('AI Copilot','Msaidizi wa AI'),suggestionList,external),panel(L('Review answer','Hakiki jibu'),answerForm,fold(L('Saved answers','Majibu yaliyohifadhiwa'),turnList)));
+ return [context,briefing,c.media&&c.external_ai?fold(L('Privacy & consent','Faragha na ridhaa'),consent):consent,capture?box('interview-layout',capture,review):review,fold(L('Interview recordings','Rekodi za mahojiano'),box('stack',clips,btn(L('Review recording and audio features','Hakiki rekodi na vipimo vya sauti'),()=>go('evidence')))),fold(L('Other sessions','Vipindi vingine'),ls)].filter(Boolean);
+
 }
 function analysisResult(r){
  const b=r.baseline;const refs=Object.entries(r.references||{});const provider=r.provider||{};

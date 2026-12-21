@@ -6,7 +6,7 @@ from typing import Literal
 from fastapi import FastAPI,Depends,HTTPException,Request,UploadFile,File,WebSocket
 from fastapi.responses import FileResponse,HTMLResponse,Response,JSONResponse
 from pydantic import BaseModel,Field,ConfigDict
-from . import storage as S,brain,knowledge,media,acoustics,vision,live_transcription,interview as copilot
+from . import storage as S,brain,knowledge,media,acoustics,vision,live_transcription,mobile_updates,interview as copilot
 ROOT=Path(__file__).parent
 @asynccontextmanager
 async def lifespan(app):
@@ -14,7 +14,7 @@ async def lifespan(app):
     with S.db() as d:
         knowledge.seed(d);knowledge.seed_v3(d)
     yield
-app=FastAPI(title='HUGO LIE DETECTOR',version='3.2.0',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(title='HUGO LIE DETECTOR',version='3.3.0',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 @app.middleware('http')
 async def headers(request,call_next):
     try: length=int(request.headers.get('content-length','0'))
@@ -64,6 +64,9 @@ class InterviewIn(Model):
     objective:str=Field(default='',max_length=2000)
     context:str=Field(default='',max_length=4000)
     mode:Literal['audio','video']='audio'
+class QuickInterviewIn(InterviewIn):
+    case_id:str|None=Field(default=None,max_length=100)
+    objective:str=Field(min_length=1,max_length=2000)
 class TurnIn(Model):
     question:str=Field(min_length=1,max_length=1000)
     answer:str=Field(min_length=1,max_length=5000)
@@ -150,10 +153,12 @@ def add_claim(d,cid,b):
     i=S.uid()
     d.run('INSERT INTO claims(id,case_id,text,source,speaker,event_date,review_status,created_at) VALUES(?,?,?,?,?,?,?,?)',(i,cid,b.text,b.source,b.speaker,b.event_date,'unverified',S.now()))
     return d.one('SELECT * FROM claims WHERE id=?',(i,))
+@app.get('/api/mobile/releases')
+def mobile_releases():return mobile_updates.latest()
 @app.get('/health')
 def health():
     with S.db() as d:d.one('SELECT 1 AS ok')
-    return {'status':'ok','version':'3.2.0'}
+    return {'status':'ok','version':'3.3.0'}
 @app.get('/')
 @app.get('/login')
 def home():return FileResponse(ROOT/'static'/'index.html')
@@ -416,6 +421,19 @@ def diarize_recording(cid:str,i:str,b:TranscribeIn,u=Depends(writer)):
         d.run('INSERT INTO media_observations(id,evidence_id,kind,result,created_at) VALUES(?,?,?,?,?)',(S.uid(),i,'diarized_transcript',S.encrypt(json.dumps(result)),S.now()))
         audit(d,u,'diarized_transcription',i)
     return {**result,'notice':'Machine speaker labels do not identify people. Verify timestamps, speakers and exact words before saving as claims.'}
+@app.post('/api/interviews/quick',status_code=201)
+def quick_interview(b:QuickInterviewIn,u=Depends(writer)):
+    """Atomically start a new interview and, if needed, its case. Never grant consent."""
+    i=S.uid();cid=b.case_id or S.uid()
+    with S.db() as d:
+        if b.case_id:
+            if case(d,cid,u)['state']=='closed':error(409,'Case is closed')
+        else:
+            d.run('INSERT INTO cases(id,title,description,state,owner_id,created_at) VALUES(?,?,?,?,?,?)',(cid,b.title,b.objective,'open',u['id'],S.now()))
+            audit(d,u,'case_created',cid)
+        d.run('INSERT INTO interviews(id,case_id,title,created_at,objective,context,mode) VALUES(?,?,?,?,?,?,?)',(i,cid,b.title,S.now(),b.objective,b.context,b.mode))
+        audit(d,u,'interview_created',i)
+    return {'id':i,'case_id':cid,'title':b.title}
 @app.get('/cases/{cid}/interviews')
 def interviews(cid:str,u=Depends(user)):
     with S.db() as d:

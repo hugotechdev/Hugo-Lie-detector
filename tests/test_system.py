@@ -28,6 +28,42 @@ class Integration(unittest.TestCase):
     self.assertEqual(self.c.post('/cases',json={'title':'blocked'}).status_code,403)
     self.assertEqual(self.c.post('/cases',json={'title':'blocked'},headers={**self.h,'Origin':'https://other.invalid'}).status_code,403)
     self.post('/api/auth/logout',{});self.assertEqual(self.c.get('/cases').status_code,401)
+ def test_quick_interview(self):
+    data={'title':'Quick recording fixture','objective':'Verify a date','context':'Fictional context','mode':'video'}
+    before=len(self.c.get('/cases').json())
+    self.assertEqual(self.c.post('/api/interviews/quick',json=data).status_code,403)
+    self.post('/api/interviews/quick',{**data,'objective':''},422)
+    self.assertEqual(len(self.c.get('/cases').json()),before)
+    r=self.post('/api/interviews/quick',data,201);cid=r['case_id']
+    self.assertEqual(len(self.c.get('/cases').json()),before+1)
+    detail=self.c.get(f'/cases/{cid}/interviews/{r["id"]}').json()
+    self.assertEqual(detail['mode'],'video')
+    self.assertEqual(detail['objective'],data['objective'])
+    permission=self.c.get(f'/cases/{cid}/consents').json()
+    self.assertFalse(permission['media']);self.assertFalse(permission['external_ai'])
+    existing=self.post('/api/interviews/quick',{**data,'case_id':cid,'mode':'audio'},201)
+    self.assertEqual(existing['case_id'],cid)
+    self.assertEqual(len(self.c.get('/cases').json()),before+1)
+    self.post('/api/interviews/quick',{**data,'case_id':'not-owned'},404)
+    self.assertEqual(self.c.patch('/cases/'+cid,json={'title':'Closed','state':'closed'},headers=self.h).status_code,200)
+    self.post('/api/interviews/quick',{**data,'case_id':cid},409)
+ def test_release_discovery(self):
+    from app.mobile_updates import select_releases
+    repo='example/hugo'
+    def release(v,apk=True,ios=False,pre=False):
+        tag='v'+v;assets=[]
+        if apk:assets.append({'name':'Hugo-Lie-Detector.apk','state':'uploaded','size':1,'browser_download_url':f'https://github.com/{repo}/releases/download/{tag}/Hugo-Lie-Detector.apk'})
+        if ios:assets.append({'name':'ios-approved.txt','state':'uploaded','size':1})
+        return {'tag_name':tag,'draft':False,'prerelease':pre,'assets':assets}
+    releases=[release('3.9.0',ios=True),release('3.10.0'),release('9.0.0',pre=True),release('4.0.0',apk=False)]
+    result=select_releases(repo,releases,'https://testflight.apple.com/join/demo')
+    self.assertEqual(result['android']['version'],'3.10.0')
+    self.assertEqual(result['ios']['version'],'3.9.0')
+    self.assertIsNone(select_releases(repo,releases,'https://bad.example/')['ios'])
+    releases[1]['assets'][0]['browser_download_url']='https://malicious.example/a.apk'
+    self.assertEqual(select_releases(repo,releases)['android']['version'],'3.9.0')
+    with patch.dict(os.environ,{'HLD_GITHUB_REPO':''}):
+        self.assertEqual(self.c.get('/api/mobile/releases').json()['status'],'not_configured')
  def test_case_lifecycle_report_and_conflict(self):
     cid=self.new_case();a=self.claim(cid,'I left the office at 17:00');self.claim(cid,'I arrived home at 16:30')
     self.post(f'/cases/{cid}/claims/{a["id"]}/review',{'status':'supported','reason':'Synthetic document review'})
