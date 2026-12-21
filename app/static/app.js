@@ -2,6 +2,40 @@
 const $=id=>document.getElementById(id);
 let auth=null,csrf='',lang=localStorage.getItem('tia-language')||'sw',screen='dashboard',selected=null,cases=[],activeChat=null,activeInterview=null,activeResult=null,preferredFocus='all',renderVersion=0,recorder=null,stream=null,recorded=null;
 const L=(en,sw)=>lang==='sw'?sw:en;
+const WEB_VERSION='3.3.3';
+let webUpdateVersion=null, versionCheckRunning=false;
+function newerWebVersion(next,current){
+ const valid=v=>typeof v==='string'&&/^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(v);
+ if(!valid(next)||!valid(current))return false;
+ const a=next.split('.').map(Number),b=current.split('.').map(Number);
+ for(let i=0;i<3;i++){if(a[i]!==b[i])return a[i]>b[i]}
+ return false;
+}
+function refreshUpdateNotice(){
+ const banner=$('webUpdate');if(!banner)return;
+ banner.hidden=!webUpdateVersion;
+ if(!webUpdateVersion)return;
+ $('webUpdateText').textContent=L('New web update available','Toleo jipya la web lipo')+' · '+webUpdateVersion;
+ $('webUpdateReload').textContent=L('Refresh','Sasisha');
+
+}
+async function checkWebUpdate(){
+ if(versionCheckRunning)return;
+ versionCheckRunning=true;
+ try{
+  const response=await fetch('/health',{cache:'no-store',credentials:'same-origin'});
+  if(!response.ok)return;
+  const data=await response.json();
+  if(data.status!=='ok')return;
+  webUpdateVersion=newerWebVersion(data.version,WEB_VERSION)?data.version:null;
+  refreshUpdateNotice();
+ }catch(_){/* offline: preserve current notice */}finally{versionCheckRunning=false}
+}
+function applyWebUpdate(){
+ if(stream||liveSession||recorded){toast(L('Save or finish your recording first.','Maliza au hifadhi rekodi kwanza.'),true);return}
+ if(confirm(L('Refresh to the new version? Save any unsaved work first.','Sasisha toleo? Hifadhi kazi ambayo haijahifadhiwa kwanza.')))window.location.reload();
+}
+
 const nav=[['dashboard','⌂','Home','Mwanzo'],['chat','◉','AI Assistant','Msaidizi wa AI'],['cases','▱','My Cases','Kesi zangu'],['interviews','▤','Interviews','Mahojiano'],['evidence','▧','Evidence','Ushahidi'],['analysis','✦','AI Analysis','Akili ya AI'],['reports','▣','Reports','Ripoti'],['knowledge','▥','Knowledge Base','Maarifa'],['account','⚙','Account','Akaunti'],['admin','⌘','Administration','Usimamizi']];
 const titleFor=v=>{const n=nav.find(x=>x[0]===v);return n?L(n[2],n[3]):v};
 const el=(tag,cls,text)=>{const x=document.createElement(tag);if(cls)x.className=cls;if(text!==undefined&&text!==null)x.textContent=String(text);return x};
@@ -23,11 +57,21 @@ async function api(path,method='GET',body=undefined){
  if(r.status===204)return null;const out=await r.json().catch(()=>({detail:'Invalid server response'}));if(!r.ok)throw Error(typeof out.detail==='string'?out.detail:(Array.isArray(out.detail)?out.detail.map(x=>x.msg).join('; '):'Request failed'));return out;
 }
 function field(name,label,type='text',opts={}){const input=el(type==='textarea'?'textarea':type==='select'?'select':'input');input.name=name;if(!['textarea','select'].includes(type))input.type=type;if(opts.required)input.required=true;if(opts.value!==undefined){if(type==='checkbox')input.checked=opts.value;else input.value=opts.value}if(opts.placeholder)input.placeholder=opts.placeholder;if(opts.max)input.maxLength=opts.max;if(opts.accept)input.accept=opts.accept;if(type==='select'){for(const option of opts.options||[]){const o=el('option','',Array.isArray(option)?option[1]:option);o.value=Array.isArray(option)?option[0]:option;input.append(o)}if(opts.value!==undefined)input.value=opts.value}const lab=el('label',type==='checkbox'?'check':'');if(type==='checkbox')add(lab,input,el('span','',label));else add(lab,el('span','',label),input);return lab}
-function form(fields,label,handler){const f=el('form','form');add(f,...fields);const b=el('button','primary',label);b.type='submit';f.append(b);f.addEventListener('submit',e=>{e.preventDefault();const data=Object.fromEntries(new FormData(f));for(const i of f.querySelectorAll('input[type=checkbox]'))data[i.name]=i.checked;act(()=>handler(data,f),b)});return f}
+function form(fields,label,handler){const f=el('form','form');add(f,...fields);const b=el('button','primary',label);b.type='submit';f.append(box('form-actions',b));f.addEventListener('submit',e=>{e.preventDefault();const data=Object.fromEntries(new FormData(f));for(const i of f.querySelectorAll('input[type=checkbox]'))data[i.name]=i.checked;act(()=>handler(data,f),b)});return f}
 function modal(title,body){$('dialogTitle').textContent=title;$('dialogBody').replaceChildren(body);if(!$('dialog').open)$('dialog').showModal()}
 function closeModal(){if($('dialog').open)$('dialog').close();$('dialogBody').replaceChildren()}
 function heading(name,sub='',actions=[]){return box('heading',box('stack-tight',h('h1',name),sub?p(sub):null),box('row',actions))}
-function panel(name,...items){return box('panel',h('h2',name),...items)}
+// Adjacent standalone controls belong together, rather than each occupying a grid row.
+function groupPanelActions(items){
+ const out=[],pending=[];
+ const flush=()=>{if(pending.length)out.push(pending.length===1?pending[0]:box('row action-row',...pending));pending.length=0};
+ for(const item of items.flat(Infinity)){if(item==null)continue;const cls=String(item.className||'').split(/\s+/);
+  if(String(item.tagName||'').toLowerCase()==='button'&&cls.some(c=>['primary','outline','danger','text-button'].includes(c)))pending.push(item);
+  else{flush();out.push(item)}
+ }
+ flush();return out
+}
+function panel(name,...items){return box('panel',h('h2',name),...groupPanelActions(items))}
 function metric(label,value){return box('metric',h('span',label),h('strong',value))}
 function listItem(title,sub='',content='',actions=[],icon='▱'){return box('list-item',h('span',icon,'list-icon'),box('list-body',h('h3',title),content?p(content):null,sub?h('small',sub):null),actions.length?box('row',actions):null)}
 function table(headers,rows){const t=el('table');t.append(add(el('thead'),add(el('tr'),headers.map(x=>h('th',x)))));const body=el('tbody');for(const row of rows)body.append(add(el('tr'),row.map(x=>add(el('td'),x instanceof Node?x:String(x??'')))));t.append(body);return box('table-wrap',t)}
@@ -35,13 +79,16 @@ function selectCase(){const s=el('select','case-select');s.setAttribute('aria-la
 function needCase(){return panel(L('Select a case','Chagua kesi'),empty(L('Choose an investigation or create a new one.','Chagua uchunguzi au anzisha kesi mpya.')),writeBtn(L('New case','Kesi mpya'),newCase,'primary'))}
 function readonly(){return auth?.role==='viewer'}
 function writeBtn(text,fn,cls='outline'){return readonly()?null:btn(text,fn,cls)}
-function showLogin(){stopRecording();if('speechSynthesis' in window)speechSynthesis.cancel();auth=null;csrf='';selected=null;activeResult=null;activeChat=null;activeInterview=null;cases=[];renderVersion++;$('login').hidden=false;$('workspace').hidden=true;$('view').replaceChildren();$('loginForm').reset();closeModal();translateLogin()}
-function translateLogin(){document.documentElement.lang=lang;$('loginHeading').textContent=L('Welcome back','Karibu tena');$('loginSub').textContent=L('Sign in to your private workspace.','Ingia kwenye akaunti yako.');$('userLabel').textContent=L('Username','Jina la mtumiaji');$('passLabel').textContent=L('Password','Nenosiri');$('otpLabel').textContent=L('Authenticator code (if enabled)','Authenticator code (ikiwa imewashwa)');$('signIn').textContent=L('Sign in','Ingia')}
+function showLogin(){stopRecording();if('speechSynthesis' in window)speechSynthesis.cancel();auth=null;csrf='';selected=null;activeResult=null;activeChat=null;activeInterview=null;cases=[];renderVersion++;$('login').hidden=false;$('workspace').hidden=true;$('view').replaceChildren();$('loginForm').reset();$('loginError').hidden=true;$('otpDetails').open=false;passwordVisibility(false);drawer(false);closeModal();translateLogin()}
+function passwordVisibility(show=false){$('loginPassword').type=show?'text':'password';$('passwordToggle').textContent=show?L('Hide','Ficha'):L('Show','Onyesha');$('passwordToggle').setAttribute('aria-pressed',String(show))}
+function translateLogin(){document.documentElement.lang=lang;$('loginHeading').textContent=L('Sign in','Ingia');$('loginSub').textContent=L('Access your private workspace.','Fungua akaunti yako.');$('userLabel').textContent=L('Username','Jina la mtumiaji');$('passLabel').textContent=L('Password','Nenosiri');$('otpSummary').textContent=L('Authenticator code (if enabled)','Namba ya uthibitishaji (ikiwa imewashwa)');$('otpLabel').textContent=L('6-digit authenticator code','Namba 6 za authenticator');$('signIn').textContent=L('Sign in','Ingia');$('loginLanguage').textContent=lang==='sw'?'English':'Kiswahili';$('loginLanguage').setAttribute('aria-label',L('Switch to Kiswahili','Badili lugha kuwa English'));passwordVisibility($('loginPassword').type==='text')}
+function drawer(open){if(open)$('sidebar').classList.add('open');else $('sidebar').classList.remove('open');$('drawerScrim').hidden=!open;$('menu').setAttribute('aria-expanded',String(open));$('bottomMenu')?.setAttribute('aria-expanded',String(open))}
+function toggleDrawer(){drawer($('drawerScrim').hidden)}
 async function start(){auth=await api('/api/auth/me');csrf=auth.csrf;lang=auth.language||lang;localStorage.setItem('tia-language',lang);$('login').hidden=true;$('workspace').hidden=false;$('userName').textContent=auth.username;$('userAvatar').textContent=Array.from(auth.username.trim()).slice(0,2).join('').toUpperCase();$('topUser').textContent=auth.username.toUpperCase();$('userRole').textContent=auth.role;await refreshCases();screen='dashboard';render()}
 async function refreshCases(){cases=await api('/cases');if(selected&&!cases.some(c=>c.id===selected)){selected=null;activeResult=null} }
-function navButton(n,mobile=false){const b=btn('',()=>go(n[0],n[0]==='cases'),mobile?'':'nav-item');add(b,h('span',n[1],'nav-icon'),h('span',L(n[2],n[3])));if(screen===n[0])b.classList.add('active');b.setAttribute('aria-current',screen===n[0]?'page':'false');return b}
-function navigation(){const n=$('navigation');n.replaceChildren();n.append(h('div',L('Workspace','Sehemu ya kazi'),'nav-group'));n.append(navButton(nav[0]));if(!readonly())n.append(add(btn('',newCase,'nav-item'),h('span','⊕','nav-icon'),h('span',L('New Case','Kesi mpya'))));for(const item of [nav[2],nav[3],nav[4],nav[5],nav[6],nav[7],nav[1]])n.append(navButton(item));n.append(h('div',L('System','Mfumo'),'nav-group'));n.append(navButton(nav[8]));if(auth.role==='admin')n.append(navButton(nav[9]));n.append(add(btn('',async()=>{await api('/api/auth/logout','POST',{});showLogin()},'nav-item mobile-logout'),h('span','↗','nav-icon'),h('span',L('Log out','Ondoka'))));$('bottomNav').replaceChildren(...[nav[0],nav[3],nav[2],nav[6]].map(x=>navButton(x,true)),add(btn('',()=>$('sidebar').classList.toggle('open')),h('span','☰','nav-icon'),h('span',L('Menu','Menyu'))));$('breadcrumb').textContent=screen==='dashboard'?'HUGO LIE DETECTOR':titleFor(screen);$('logout').textContent=L('Log out','Ondoka');$('language').textContent=lang==='sw'?'SW / EN':'EN / SW';document.documentElement.lang=lang}
-function go(v,resetCase=false){if((stream||liveSession||recorded)&&!confirm(L('Leave this session? Unsaved recording or live text may be lost.','Ondoka kwenye kipindi? Rekodi au maandishi ambayo hayajahifadhiwa yanaweza kupotea.')))return;stopRecording();if(resetCase){selected=null;activeInterview=null}if('speechSynthesis' in window)speechSynthesis.cancel();screen=v;$('sidebar').classList.remove('open');render();window.scrollTo(0,0)}
+function navButton(n,mobile=false){const b=btn('',()=>go(n[0],n[0]==='cases'),mobile?'':'nav-item');add(b,navGlyph(n[0]),h('span',mobile&&n[0]==='cases'?L('Cases','Kesi'):L(n[2],n[3])));if(screen===n[0])b.classList.add('active');b.setAttribute('aria-current',screen===n[0]?'page':'false');return b}
+function navigation(){const n=$('navigation');n.replaceChildren();n.append(h('div',L('Workspace','Sehemu ya kazi'),'nav-group'));n.append(navButton(nav[0]));if(!readonly())n.append(add(btn('',newCase,'nav-item'),navGlyph('new'),h('span',L('New Case','Kesi mpya'))));for(const item of [nav[2],nav[3],nav[4],nav[5],nav[6],nav[7],nav[1]])n.append(navButton(item));n.append(h('div',L('System','Mfumo'),'nav-group'));n.append(navButton(nav[8]));if(auth.role==='admin')n.append(navButton(nav[9]));n.append(add(btn('',async()=>{await api('/api/auth/logout','POST',{});showLogin()},'nav-item mobile-logout'),navGlyph('logout'),h('span',L('Log out','Ondoka'))));const menuButton=add(btn('',toggleDrawer),navGlyph('menu'),h('span',L('Menu','Menyu')));menuButton.id='bottomMenu';menuButton.setAttribute('aria-controls','sidebar');menuButton.setAttribute('aria-expanded',String(!$('drawerScrim').hidden));$('bottomNav').replaceChildren(...[nav[0],nav[3],nav[2],nav[6]].map(x=>navButton(x,true)),menuButton);$('breadcrumb').textContent=screen==='dashboard'?'Hugo Lie Detector':titleFor(screen);$('logout').textContent=L('Log out','Ondoka');$('language').textContent=lang==='sw'?'SW / EN':'EN / SW';document.documentElement.lang=lang}
+function go(v,resetCase=false){if((stream||liveSession||recorded)&&!confirm(L('Leave this session? Unsaved recording or live text may be lost.','Ondoka kwenye kipindi? Rekodi au maandishi ambayo hayajahifadhiwa yanaweza kupotea.')))return;stopRecording();if(resetCase){selected=null;activeInterview=null}if('speechSynthesis' in window)speechSynthesis.cancel();screen=v;drawer(false);render();window.scrollTo(0,0)}
 async function render(){if(!auth)return;if(stream||liveSession)stopRecording();const version=++renderVersion;navigation();$('view').replaceChildren(empty(L('Loading…','Inapakia…')));try{const content=await views[screen]();if(version===renderVersion&&auth)$('view').replaceChildren(...(Array.isArray(content)?content:[content]).filter(Boolean))}catch(e){if(version===renderVersion&&auth)$('view').replaceChildren(notice(e.message))}}
 async function newCase(){modal(L('New investigation','Uchunguzi mpya'),form([field('title',L('Case title','Jina la kesi'),'text',{required:true,max:150}),field('description',L('Description','Maelezo'),'textarea',{max:2500})],L('Create case','Unda kesi'),async data=>{const c=await api('/cases','POST',data);await refreshCases();selected=c.id;activeResult=null;closeModal();go('cases');toast(L('Case created','Kesi imeundwa'))}))}
 function changeCase(c){selected=c.id;activeResult=null;activeInterview=null;go('cases')}
@@ -49,6 +96,10 @@ function glyph(kind){
  const shapes={audio:'<rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3m-4 0h8"/>',video:'<rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3"/>',case:'<path d="M3 7h7l2 3h9v10H3zM3 7V4h7l3 3h8v3"/>',upload:'<path d="M12 16V4m-5 5 5-5 5 5M4 15v5h16v-5"/>',report:'<path d="M5 3h10l4 4v14H5zM14 3v5h5M8 12h8m-8 4h8"/>',ai:'<path d="m12 2 2.5 7.5L22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5z"/>'};
  // Static authored icon markup; no user-supplied content.
  const x=el('span','focus-icon');x.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+shapes[kind]+'</svg>';return x
+}
+function navGlyph(kind){
+ const map={dashboard:'<path d="m3 10 9-7 9 7v10H3zM9 20v-7h6v7"/>',interviews:'<rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3m-4 0h8"/>',cases:'<path d="M3 7h7l2 3h9v10H3zM3 7V4h7l3 3h8v3"/>',reports:'<path d="M5 3h10l4 4v14H5zM14 3v5h5M8 12h8m-8 4h8"/>',chat:'<path d="M4 4h16v13h-10l-6 4zM8 8h8m-8 4h6"/>',new:'<rect x="4" y="4" width="16" height="16" rx="4"/><path d="M12 8v8m-4-4h8"/>',evidence:'<path d="M4 6h16v14H4zM7 6V3h10v3M8 11h8m-8 4h5"/>',analysis:'<path d="M4 20V4m0 16h16M8 16l4-6 4 3 4-7"/>',knowledge:'<path d="M12 5c-3-2-6-2-9-1v15c3-1 6-1 9 1 3-2 6-2 9-1V4c-3-1-6-1-9 1zm0 0v15"/>',account:'<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/>',admin:'<path d="M12 3 4 6v6c0 5 4 8 8 10 4-2 8-5 8-10V6zM9 12l2 2 4-4"/>',logout:'<path d="M10 4H4v16h6m4-12 4 4-4 4m-5-4h11"/>',menu:'<path d="M4 6h16M4 12h16M4 18h16"/>'};
+ const x=el('span','nav-icon');x.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+(map[kind]||map.menu)+'</svg>';return x
 }
 function quickInterview(mode='audio',fixedCase=null){
  if(readonly())return;
@@ -65,10 +116,11 @@ function fold(title,contents,open=false){const d=el('details','focus-fold');d.op
 async function dashboard(){
  if(!selected&&cases.length)selected=cases[0].id;
  const list=cases.length?box('focus-cases',cases.slice(0,4).map(c=>add(btn('',()=>changeCase(c),'focus-case'),glyph('case'),box('launch-copy',h('strong',c.title),h('small',(c.created_at||'').slice(0,10))),tag(c.state==='closed'?L('Closed','Imefungwa'):L('Open','Wazi'),c.state==='closed'?'':'ok'),h('span','›','launch-arrow')))):empty(L('No cases yet','Hakuna kesi bado'));
- return [heading(L('Home','Mwanzo')),readonly()?null:box('record-launch',launchTile('audio','Record audio','Rekodi sauti','Microphone interview','Mahojiano kwa maikrofoni',()=>quickInterview('audio'),'record-audio'),launchTile('video','Record video','Rekodi video','Camera interview','Mahojiano kwa kamera',()=>quickInterview('video'),'record-video')),
- box('quick-launch',readonly()?null:launchTile('case','New case','Kesi mpya','Create case','Unda kesi',newCase),launchTile('upload',readonly()?'Evidence':'Upload evidence',readonly()?'Ushahidi':'Pakia ushahidi','','',()=>go('evidence')),launchTile('report','Reports','Ripoti','','',()=>go('reports')),launchTile('ai','AI Assistant','Msaidizi wa AI','','',()=>go('chat'))),
- box('panel focus-recent',box('premium-title',h('h2',L('Recent cases','Kesi za karibuni')),btn(L('View all','Ona zote'),()=>{selected=null;go('cases')},'text-button')),list),
- box('panel focus-recent',box('premium-title',h('h2',L('Interviews','Mahojiano')),btn(L('Open sessions','Fungua vipindi'),()=>go('interviews'),'text-button')),p(L('Continue a saved interview or review recordings.','Endelea na mahojiano au hakiki rekodi.'),'muted small')),
+ return [heading(L('Home','Mwanzo')),box('home-actions',
+ readonly()?null:box('record-launch',launchTile('audio','Record audio','Rekodi sauti','','',()=>quickInterview('audio'),'record-audio'),launchTile('video','Record video','Rekodi video','','',()=>quickInterview('video'),'record-video')),
+ box('quick-launch',readonly()?null:launchTile('case','New case','Kesi mpya','','',newCase),launchTile('upload',readonly()?'Evidence':'Upload evidence',readonly()?'Ushahidi':'Pakia ushahidi','','',()=>go('evidence')),launchTile('report','Reports','Ripoti','','',()=>go('reports')),launchTile('ai','AI Assistant','Msaidizi wa AI','','',()=>go('chat')))),
+ box('home-lower',box('panel focus-recent',box('premium-title',h('h2',L('Recent cases','Kesi za karibuni')),btn(L('View all','Ona zote'),()=>{selected=null;go('cases')},'text-button')),list),
+ box('panel focus-recent home-interviews',h('h2',L('Interviews','Mahojiano')),launchTile('audio','Open sessions','Fungua vipindi','','',()=>go('interviews')))),
  p(L('Review evidence before drawing conclusions. AI does not establish lying or guilt.','Hakiki ushahidi kabla ya hitimisho. AI haithibitishi uongo au hatia.'),'premium-disclaimer')];
 }
 async function shareModal(cid){
@@ -255,7 +307,7 @@ function liveTranscriptionPanel(cid,i,c,answerForm){
    if(session.closed||liveSession!==session){if(!shared)session.mic.getTracks().forEach(t=>t.stop());return}
    session.context=new AudioContext();
    await session.context.resume();
-   await session.context.audioWorklet.addModule('/assets/live-pcm.js?v=3.3.0');
+   await session.context.audioWorklet.addModule('/assets/live-pcm.js?v=3.3.3');
    if(session.closed)return;
    const url=new URL('/cases/'+encodeURIComponent(cid)+'/interviews/'+encodeURIComponent(i)+'/live-transcription',location.href);
    url.protocol=location.protocol==='https:'?'wss:':'ws:';
@@ -303,7 +355,7 @@ function liveTranscriptionPanel(cid,i,c,answerForm){
 }
 async function interviews(){
  const hdr=heading(L('Interviews','Mahojiano'),'', [selectCase(),writeBtn('+ '+L('New interview','Mahojiano mapya'),()=>quickInterview('audio',selected),'primary')]);
- if(!selected)return [hdr,readonly()?needCase():panel(L('Start an interview','Anza mahojiano'),launchTile('audio','Record audio','Rekodi sauti','','',()=>quickInterview('audio')),launchTile('video','Record video','Rekodi video','','',()=>quickInterview('video')))];const cid=selected;
+ if(!selected)return [hdr,readonly()?needCase():panel(L('Start an interview','Anza mahojiano'),box('record-launch',launchTile('audio','Record audio','Rekodi sauti','','',()=>quickInterview('audio'),'record-audio'),launchTile('video','Record video','Rekodi video','','',()=>quickInterview('video'),'record-video')))];const cid=selected;
  const [inv,c]=await Promise.all([api('/cases/'+cid+'/interviews'),api('/cases/'+cid+'/consents')]);
  const ls=panel(L('Interview sessions','Vipindi vya mahojiano'),inv.length?box('stack',inv.map(x=>listItem(x.title,x.mode+' · '+x.created_at.slice(0,10),x.objective||'',[btn(L('Open','Fungua'),()=>{stopRecording();activeInterview=x.id;render()})]))):empty(L('No interviews yet.','Hakuna mahojiano bado.')));
  if(!activeInterview||!inv.some(x=>x.id===activeInterview))return [hdr,ls];
@@ -407,10 +459,22 @@ async function adminView(){
  ];
 }
 const views={dashboard,chat,cases:investigations,interviews,evidence:evidenceView,analysis,reports,knowledge:knowledgeView,account,admin:adminView};
-async function switchLanguage(){stopRecording();lang=lang==='sw'?'en':'sw';localStorage.setItem('tia-language',lang);if(auth){await api('/api/auth/language','POST',{language:lang});render()}else translateLogin()}
-$('loginForm').addEventListener('submit',e=>{e.preventDefault();act(async()=>{const data=Object.fromEntries(new FormData(e.currentTarget));await api('/api/auth/login','POST',data);await start()},$('signIn'))});
-$('loginLanguage').onclick=()=>switchLanguage();$('language').onclick=()=>act(switchLanguage);$('logout').onclick=()=>act(async()=>{await api('/api/auth/logout','POST',{});showLogin()});$('menu').onclick=()=>$('sidebar').classList.toggle('open');$('closeDialog').onclick=closeModal;
+async function switchLanguage(){stopRecording();lang=lang==='sw'?'en':'sw';refreshUpdateNotice();localStorage.setItem('tia-language',lang);if(auth){await api('/api/auth/language','POST',{language:lang});render()}else translateLogin()}
+$('loginForm').addEventListener('submit',e=>{e.preventDefault();const data=Object.fromEntries(new FormData(e.currentTarget));act(async()=>{const error=$('loginError');error.hidden=true;try{await api('/api/auth/login','POST',data);await start()}catch(err){const message=err.message||String(err);if(message.includes('Authenticator code')){$('otpDetails').open=true;error.textContent=L('Enter a valid authenticator code.','Weka namba sahihi ya uthibitishaji.');$('loginOtp').focus()}else error.textContent=message==='Incorrect credentials'?L('Incorrect username or password.','Jina la mtumiaji au nenosiri si sahihi.'):L('Unable to sign in. Please try again.','Imeshindikana kuingia. Jaribu tena.');error.hidden=false}},$('signIn'))});
+$('passwordToggle').onclick=()=>passwordVisibility($('loginPassword').type==='password');
+$('drawerScrim').onclick=()=>drawer(false);
+window.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('drawerScrim').hidden)drawer(false)});
+
+$('loginLanguage').onclick=()=>switchLanguage();$('language').onclick=()=>act(switchLanguage);$('logout').onclick=()=>act(async()=>{await api('/api/auth/logout','POST',{});showLogin()});$('menu').onclick=toggleDrawer;$('closeDialog').onclick=closeModal;
 document.documentElement.dataset.theme=localStorage.getItem('tia-theme')||'dark';
 window.addEventListener('offline',()=>{$('connection').textContent='● Offline';toast(L('Server connection lost. Private data is not cached.','Muunganisho umekatika. Data binafsi haihifadhiwi kwenye cache.'),true)});window.addEventListener('online',()=>{$('connection').textContent='● Online'});window.addEventListener('pagehide',stopRecording);
 if('serviceWorker'in navigator)navigator.serviceWorker.register('/assets/sw.js',{scope:'/'}).catch(()=>{});
 start().catch(()=>showLogin());
+$('webUpdateReload').onclick=applyWebUpdate;
+if(typeof window.setInterval==='function'){
+ checkWebUpdate();
+ window.setInterval(checkWebUpdate,60000);
+ window.addEventListener('focus',checkWebUpdate);
+ window.addEventListener('online',checkWebUpdate);
+}
+

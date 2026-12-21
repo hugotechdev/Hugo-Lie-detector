@@ -14,7 +14,7 @@ async def lifespan(app):
     with S.db() as d:
         knowledge.seed(d);knowledge.seed_v3(d)
     yield
-app=FastAPI(title='HUGO LIE DETECTOR',version='3.3.0',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(title='HUGO LIE DETECTOR',version='3.3.3',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 @app.middleware('http')
 async def headers(request,call_next):
     try: length=int(request.headers.get('content-length','0'))
@@ -158,7 +158,7 @@ def mobile_releases():return mobile_updates.latest()
 @app.get('/health')
 def health():
     with S.db() as d:d.one('SELECT 1 AS ok')
-    return {'status':'ok','version':'3.3.0'}
+    return {'status':'ok','version':'3.3.3'}
 @app.get('/')
 @app.get('/login')
 def home():return FileResponse(ROOT/'static'/'index.html')

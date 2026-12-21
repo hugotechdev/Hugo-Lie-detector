@@ -29,7 +29,7 @@ const request=async(path,opts={})=>{
 };
 const context=vm.createContext({window:{addEventListener(){},scrollTo(){}},document,Node,localStorage:{getItem(){return null},setItem(){}},navigator:{},matchMedia:()=>({matches:false}),fetch:request,FormData,Headers,URL,setTimeout:()=>{},clearTimeout:()=>{},confirm:()=>true,console});
 let source=fs.readFileSync('app/static/app.js','utf8').replace('start().catch(()=>showLogin());','');
-source+='\n globalThis.test={api,render,async init(){await api("/api/auth/login","POST",{username:"hugotech",password:"demo-local-test-password"});auth=await api("/api/auth/me");csrf=auth.csrf;lang="en";await refreshCases();},async set(v,cid,chatId,interviewId,result){screen=v;selected=cid;activeChat=chatId;activeInterview=interviewId;activeResult=result;await refreshCases();await render();return $("view").textContent}};';
+source+='\n globalThis.test={api,render,async init(){await api("/api/auth/login","POST",{username:"hugotech",password:"demo-local-test-password"});auth=await api("/api/auth/me");csrf=auth.csrf;lang="en";await refreshCases();},async set(v,cid,chatId,interviewId,result,language="en"){lang=language;screen=v;selected=cid;activeChat=chatId;activeInterview=interviewId;activeResult=result;await refreshCases();await render();return $("view").textContent}, audit(){let buttons=0,submits=0;function walk(node){if(node.tagName==="button"){buttons++;if(node.type==="submit"){submits++;}}for(const c of node.children)walk(c)}walk($("view"));return {buttons,submits}}};';
 vm.runInContext(source,context);
 const t=context.test;
 await t.init();const a=await t.api('/cases','POST',{title:'DOM-test fixture',description:'Synthetic'});
@@ -50,7 +50,9 @@ for(const [screen,expect] of Object.entries(screens)){
  assert.ok(text.includes(expect),screen+': '+text.slice(0,160));
  assert.ok(!text.includes('[object Object]'),screen+' invalid rendering');
  if(screen==='interviews')assert.ok(text.includes('Live Streaming Transcription')&&text.includes('Start live transcription'));
- console.log('PASS DOM construction: '+screen);
+ const en=t.audit();assert.ok(en.buttons>0,screen+' missing buttons');
+ const sw=await t.set(screen,cid,chat.id,inv.id,result,'sw');assert.ok(sw.trim()&&!sw.includes('[object Object]'),screen+' invalid SW');const swAudit=t.audit();assert.equal(swAudit.buttons,en.buttons,screen+' buttons differ by language');
+ console.log('PASS DOM construction: '+screen+' EN/SW, '+en.buttons+' controls');
 }
 await t.api('/cases/'+cid,'DELETE');
-console.log('10/10 page construction checks passed; browser layout not covered.');
+console.log('20/20 bilingual page construction checks passed (10 pages in each language); browser layout not covered.');

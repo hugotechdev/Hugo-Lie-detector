@@ -138,7 +138,17 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   }
   Future<void> openUpdate() async {
     final u = updateUrl;
-    if (u != null && !await launchUrl(u, mode: LaunchMode.externalApplication) && mounted) {
+    if (u == null || !mounted) return;
+    final proceed = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
+      title: const Text('Open app update?'),
+      content: const Text('Save your interview and finish any recording before leaving the app.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Later')),
+        FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Continue')),
+      ],
+    ));
+    if (proceed != true || !mounted) return;
+    if (!await launchUrl(u, mode: LaunchMode.externalApplication) && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not open update link.')));
     }
   }
@@ -156,7 +166,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     backgroundColor: const Color(0xff0b1222),
     body: SafeArea(child: Column(children: [
       if (updateUrl != null) Material(color: const Color(0xff233d72),child: ListTile(
-        dense: true, leading: const Icon(Icons.system_update), title: Text('New update · $updateVersion'),
+        dense: true, leading: const Icon(Icons.system_update), title: Text('New update available · $updateVersion'),
         trailing: TextButton(onPressed: openUpdate,child: Text(Platform.isAndroid?'Download':'Update')),
       )),
       if (progress < 100 && controller != null && error == null) LinearProgressIndicator(value: progress / 100),
@@ -168,7 +178,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
         ])))
         : WebViewWidget(controller: controller!)),
       SizedBox(height: 34, child: Row(mainAxisAlignment: MainAxisAlignment.center,children: [
-        TextButton(onPressed: home == null?null:()=>checkUpdate(manual:true),child: const Text('Check updates',style:TextStyle(fontSize:11))),
+        TextButton(onPressed: home == null?null:()=>checkUpdate(manual:true),child: Text(installed.isEmpty?'Check updates':'Updates · v$installed',style:const TextStyle(fontSize:11))),
         TextButton(onPressed: home == null?null:openBrowser,child: const Text('Open in browser',style:TextStyle(fontSize:11))),
       ])),
     ])),

@@ -6,66 +6,59 @@
     <meta name="theme-color" content="#0d162b">
     <meta name="description" content="Evidence-based analysis; not proof of lying or guilt.">
     <title>Hugo Lie Detector</title>
-    <link rel="manifest" href="/assets/manifest.webmanifest?v=3.3.0">
-    <link rel="icon" href="/assets/icon.png?v=3.3.0">
-    <link rel="apple-touch-icon" href="/assets/icon.png?v=3.3.0">
-    <link rel="stylesheet" href="/assets/style.css?v=3.3.0">
-    <script defer src="/assets/app.js?v=3.3.0">
+    <link rel="manifest" href="/assets/manifest.webmanifest?v=3.3.3">
+    <link rel="icon" href="/assets/icon.png?v=3.3.3">
+    <link rel="apple-touch-icon" href="/assets/icon.png?v=3.3.3">
+    <link rel="stylesheet" href="/assets/style.css?v=3.3.3">
+    <script defer src="/assets/app.js?v=3.3.3">
     </script>
   </head>
   <body>
     <div id="notifications" role="status" aria-live="polite">
     </div>
-    <div id="login" class="auth-shell" hidden>
-      <section class="auth-brand">
-        <div class="brand large">
-          <span class="brand-icon-frame">
-            <img class="brand-app-icon" src="/assets/icon.png?v=3.3.0" alt="" width="192" height="192">
-          </span>
-          <span class="brand-wordmark">
-            <span class="brand-name">HUGO</span>
-            <span class="brand-product">LIE DETECTOR</span>
-          </span>
+    <div id="login" class="auth-shell auth-compact" hidden>
+      <section class="auth-card" aria-labelledby="loginHeading">
+        <div class="auth-brand">
+          <div class="brand large">
+            <span class="brand-icon-frame"><img class="brand-app-icon" src="/assets/icon.png?v=3.3.3" alt="" width="192" height="192"></span>
+            <span class="brand-wordmark"><span class="brand-name">HUGO</span><span class="brand-product">LIE DETECTOR</span></span>
+          </div>
+          <button class="auth-language" id="loginLanguage" type="button" aria-label="Change language">English</button>
         </div>
-        <h1>Evidence before conclusions.</h1>
-        <p>Investigation, reasoning and reflection in one private workspace.</p>
-        <div class="auth-line">
-        </div>
-        <div class="auth-points">
-          <span>◈ Evidence-oriented analysis</span>
-          <span>◈ Human review and uncertainty</span>
-          <span>◈ Case-specific memory</span>
-        </div>
-      </section>
-      <section class="auth-form">
-        <div>
-          <h2 id="loginHeading">Karibu tena</h2>
-          <p id="loginSub" class="muted">Ingia kwenye akaunti yako.</p>
+        <div class="auth-form">
+          <div class="auth-intro">
+            <h1 id="loginHeading">Ingia</h1>
+            <p id="loginSub" class="muted">Ingia kwenye akaunti yako.</p>
+          </div>
           <form id="loginForm">
-            <label>
-              <span id="userLabel">Jina la mtumiaji</span>
-              <input name="username" autocomplete="username" required maxlength="64">
+            <label for="loginUsername"><span id="userLabel">Jina la mtumiaji</span>
+              <input id="loginUsername" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="64">
             </label>
-            <label>
-              <span id="passLabel">Nenosiri</span>
-              <input name="password" type="password" autocomplete="current-password" required maxlength="200">
-            </label>
-            <label>
-              <span id="otpLabel">Authenticator code (ikiwa imewashwa)</span>
-              <input name="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6">
-            </label>
+            <div class="auth-field">
+              <label for="loginPassword" id="passLabel">Nenosiri</label>
+              <div class="password-field">
+                <input id="loginPassword" name="password" type="password" autocomplete="current-password" required maxlength="200">
+                <button id="passwordToggle" class="password-toggle" type="button" aria-controls="loginPassword" aria-pressed="false">Onyesha</button>
+              </div>
+            </div>
+            <details id="otpDetails" class="auth-otp">
+              <summary id="otpSummary">Namba ya uthibitishaji (ikiwa imewashwa)</summary>
+              <label for="loginOtp"><span id="otpLabel">Namba 6 za authenticator</span>
+                <input id="loginOtp" name="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6">
+              </label>
+            </details>
+            <p id="loginError" class="auth-error" role="alert" hidden></p>
             <button class="primary wide" id="signIn">Ingia</button>
           </form>
-          <button class="text-button" id="loginLanguage" type="button">English / Kiswahili</button>
-          <p class="muted small">Hugo Lie Detector</p>
         </div>
       </section>
     </div>
     <div id="workspace" class="workspace" hidden>
+      <button type="button" id="drawerScrim" class="drawer-scrim" aria-label="Close menu" hidden></button>
       <aside class="sidebar" id="sidebar">
         <div class="brand premium-brand">
           <span class="brand-icon-frame">
-            <img class="brand-app-icon" src="/assets/icon.png?v=3.3.0" alt="" width="192" height="192">
+            <img class="brand-app-icon" src="/assets/icon.png?v=3.3.3" alt="" width="192" height="192">
           </span>
           <span class="brand-wordmark">
             <span class="brand-name">HUGO</span>
@@ -88,7 +81,8 @@
       <main class="main">
         <header class="topbar">
           <div class="top-left">
-            <button id="menu" class="icon-button mobile-menu" aria-label="Menu">☰</button>
+            <button id="menu" class="icon-button mobile-menu" aria-label="Menu" aria-controls="sidebar" aria-expanded="false">☰</button>
+            <img class="mobile-brand-icon" src="/assets/icon.png?v=3.3.3" width="32" height="32" alt="">
             <div id="breadcrumb" class="breadcrumb">
             </div>
           </div>
@@ -100,6 +94,10 @@
             <button id="logout" class="outline">Logout</button>
           </div>
         </header>
+        <div id="webUpdate" class="web-update" role="status" hidden>
+          <span id="webUpdateText"></span>
+          <button id="webUpdateReload" type="button" class="outline">Refresh</button>
+        </div>
         <div id="view" class="view" aria-live="polite">
         </div>
         <footer class="footer">HUGO LIE DETECTOR</footer>
