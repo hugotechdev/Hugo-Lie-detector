@@ -3,7 +3,7 @@ import os,io,json,tempfile,subprocess,shutil,urllib.request,secrets,math,array,b
 from pathlib import Path
 from zipfile import ZipFile
 TEXT={'.txt': 'text/plain','.md':'text/markdown','.csv':'text/csv','.json':'application/json'}
-DOC={'.pdf':'application/pdf','.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}
+DOC={'.pdf':'application/pdf','.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document','.doc':'application/msword','.xlsx':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','.xls':'application/vnd.ms-excel'}
 IMAGE={'.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg'}
 AUDIO={'.mp3':'audio/mpeg','.wav':'audio/wav','.m4a':'audio/mp4','.ogg':'audio/ogg','.webm':'audio/webm'}
 VIDEO={'.mp4':'video/mp4','.mov':'video/quicktime','.mkv':'video/x-matroska'}
@@ -64,7 +64,48 @@ def extract(name,data):
         with ZipFile(io.BytesIO(data)) as z:
             if len(z.infolist())>250 or sum(f.file_size for f in z.infolist())>50*1024*1024:raise ValueError('Document exceeds decompression limit')
         from docx import Document
-        d=Document(io.BytesIO(data));return '\n'.join(p.text for p in d.paragraphs)[:200000],'docx_text'
+        d=Document(io.BytesIO(data));lines=[p.text for p in d.paragraphs]
+        for t in d.tables:
+            for row in t.rows:lines.append(' | '.join(c.text for c in row.cells))
+        return '\n'.join(lines)[:200000],'docx_text'
+    if ext in ('.xlsx','.xls'):
+        # Never evaluate formulas or follow workbook links. Bound extracted text and scan.
+        lines=[];total=0
+        def append(value):
+            nonlocal total
+            value=value[:max(0,200000-total)]
+            lines.append(value);total+=len(value)+1
+            return total<200000 and len(lines)<5000
+        if ext=='.xlsx':
+            with ZipFile(io.BytesIO(data)) as z:
+                if len(z.infolist())>1000 or sum(f.file_size for f in z.infolist())>50*1024*1024:raise ValueError('Workbook exceeds decompression limit')
+            from openpyxl import load_workbook
+            w=load_workbook(io.BytesIO(data),read_only=True,data_only=True,keep_links=False)
+            try:
+                for sheet in w.worksheets[:30]:
+                    if not append('Sheet: '+sheet.title):break
+                    for i,row in enumerate(sheet.iter_rows(max_row=min(sheet.max_row or 3000,3000),max_col=min(sheet.max_column or 50,50),values_only=True),1):
+                        if any(v is not None for v in row) and not append(str(i)+': '+' | '.join(str(v)[:1000] if v is not None else '' for v in row)):break
+                    if total>=200000 or len(lines)>=5000:break
+            finally:w.close()
+        else:
+            import xlrd
+            w=xlrd.open_workbook(file_contents=data,on_demand=True)
+            try:
+                for index in range(min(w.nsheets,30)):
+                    sheet=w.sheet_by_index(index)
+                    if not append('Sheet: '+sheet.name):break
+                    for i in range(min(sheet.nrows,3000)):
+                        if not append(str(i+1)+': '+' | '.join(str(v)[:1000] for v in sheet.row_values(i,0,min(sheet.ncols,50)))):break
+                    if total>=200000 or len(lines)>=5000:break
+            finally:w.release_resources()
+        return '\n'.join(lines)[:200000],('xlsx_text' if ext=='.xlsx' else 'xls_text')
+    if ext=='.doc':
+        if not shutil.which('antiword'):raise ValueError('Legacy Word extractor unavailable; convert to DOCX')
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/'input.doc';path.write_bytes(data)
+            return run(['antiword',str(path)],20).decode('utf-8',errors='replace')[:200000],'doc_text'
+
     with tempfile.TemporaryDirectory() as temp:
         path=Path(temp)/('input'+ext);path.write_bytes(data)
         if ext in IMAGE:

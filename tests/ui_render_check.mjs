@@ -29,7 +29,7 @@ const request=async(path,opts={})=>{
 };
 const context=vm.createContext({window:{addEventListener(){},scrollTo(){}},document,Node,localStorage:{getItem(){return null},setItem(){}},navigator:{},matchMedia:()=>({matches:false}),fetch:request,FormData,Headers,URL,setTimeout:()=>{},clearTimeout:()=>{},confirm:()=>true,console});
 let source=fs.readFileSync('app/static/app.js','utf8').replace('start().catch(()=>showLogin());','');
-source+='\n globalThis.test={api,render,async init(){await api("/api/auth/login","POST",{username:"hugotech",password:"demo-local-test-password"});auth=await api("/api/auth/me");csrf=auth.csrf;lang="en";await refreshCases();},async set(v,cid,chatId,interviewId,result,language="en"){lang=language;screen=v;selected=cid;activeChat=chatId;activeInterview=interviewId;activeResult=result;await refreshCases();await render();return $("view").textContent}, audit(){let buttons=0,submits=0;function walk(node){if(node.tagName==="button"){buttons++;if(node.type==="submit"){submits++;}}for(const c of node.children)walk(c)}walk($("view"));return {buttons,submits}}};';
+source+='\n globalThis.test={api,render,async init(username="hugotech",password="demo-local-test-password"){await api("/api/auth/login","POST",{username,password});auth=await api("/api/auth/me");csrf=auth.csrf;lang="en";await refreshCases();},async set(v,cid,chatId,interviewId,result,language="en"){lang=language;screen=v;selected=cid;activeChat=chatId;activeInterview=interviewId;activeResult=result;await refreshCases();await render();return $("view").textContent}, audit(){let buttons=0,submits=0;function walk(node){if(node.tagName==="button"){buttons++;if(node.type==="submit"){submits++;}}for(const c of node.children)walk(c)}walk($("view"));return {buttons,submits}}};';
 vm.runInContext(source,context);
 const t=context.test;
 await t.init();const a=await t.api('/cases','POST',{title:'DOM-test fixture',description:'Synthetic'});
@@ -55,4 +55,19 @@ for(const [screen,expect] of Object.entries(screens)){
  console.log('PASS DOM construction: '+screen+' EN/SW, '+en.buttons+' controls');
 }
 await t.api('/cases/'+cid,'DELETE');
-console.log('20/20 bilingual page construction checks passed (10 pages in each language); browser layout not covered.');
+const user='enterprise-dom-'+Date.now();
+const o=await t.api('/api/commercial/organizations','POST',{name:'Enterprise DOM fixture',kind:'company',contact:'test@example.invalid',username:user,password:'fictional-enterprise-password'});
+await t.api('/api/commercial/organizations/'+o.id,'PATCH',{status:'active',plan:'Business'});
+for(const language of ['en','sw']){
+ const text=await t.set('commercial',null,null,null,null,language);
+ assert.match(text,/Enterprise DOM fixture/);assert.ok(t.audit().buttons>=3);console.log('PASS commercial '+language);
+}
+await t.init(user,'fictional-enterprise-password');
+const branch=await t.api('/api/workspace/branches','POST',{name:'Fixture Branch'});
+await t.api('/api/workspace/departments','POST',{name:'Fixture Department',branch_id:branch.id});
+for(const language of ['en','sw']){
+ const text=await t.set('team',null,null,null,null,language);
+ assert.match(text,/Fixture Branch/);assert.match(text,/Fixture Department/);assert.ok(t.audit().buttons>=3);console.log('PASS organization '+language);
+}
+
+console.log('24/24 bilingual page construction checks passed (12 pages in each language); browser layout not covered.');

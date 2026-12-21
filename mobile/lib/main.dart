@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:file_selector/file_selector.dart';
+import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:webview_flutter/webview_flutter.dart';
@@ -68,8 +70,40 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
         },
       ))
       ..loadRequest(uri);
+    final platform = controller?.platform;
+    if (platform is AndroidWebViewController) {
+      platform.setOnShowFileSelector(selectDocuments);
+    }
     checkUpdate();
     timer = Timer.periodic(const Duration(minutes: 15), (_) => checkUpdate());
+  }
+  Future<List<String>> selectDocuments(FileSelectorParams params) async {
+    try {
+      final current = Uri.tryParse(await controller?.currentUrl() ?? '');
+      if (current == null || current.origin != home?.origin || params.mode == FileSelectorMode.save) return [];
+      final List<XFile> files;
+      if (params.mode == FileSelectorMode.openMultiple) {
+        files = await openFiles();
+      } else {
+        final file = await openFile();
+        files = file == null ? [] : [file];
+      }
+      final after = Uri.tryParse(await controller?.currentUrl() ?? '');
+      if (!mounted || after == null || after.origin != home?.origin || files.length > 10) return [];
+      final chosen = <String>[];
+      for (final file in files) {
+        if (await file.length() > 20 * 1024 * 1024) {
+          if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Maximum file size is 20 MB.')));
+          return [];
+        }
+        final path = file.path;
+        final parsed = Uri.tryParse(path);
+        chosen.add(parsed != null && (parsed.scheme == 'content' || parsed.scheme == 'file') ? path : Uri.file(path).toString());
+      }
+      return chosen;
+    } catch (_) {
+      return [];
+    }
   }
   Future<void> handlePermission(WebViewPermissionRequest request) async {
     try {

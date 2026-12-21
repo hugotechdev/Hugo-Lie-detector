@@ -308,4 +308,98 @@ class Integration(unittest.TestCase):
         self.assertEqual(c.post('/api/auth/login',json={'username':name,'password':'mfa-password-long'}).status_code,401)
         self.assertEqual(c.post('/api/auth/login',json={'username':name,'password':'mfa-password-long','otp':code}).status_code,200)
 
+ def test_enterprise_tenants_units_registration_and_payments(self):
+    prefix='ent'+S.uid()[:8];pw='enterprise-test-secret'
+    def org(suffix):
+        name=prefix+suffix
+        payload={'name':name,'kind':'company','contact':'fictional@example.invalid','username':name,'password':pw}
+        oid=self.post('/api/commercial/organizations',payload,201)['id']
+        pending=TestClient(app);self.assertEqual(pending.post('/api/auth/login',json={'username':name,'password':pw}).status_code,401)
+        self.post_status(oid,'active')
+        return oid,name
+    def login(name):
+        c=TestClient(app);self.assertEqual(c.post('/api/auth/login',json={'username':name,'password':pw}).status_code,200)
+        return c,{'X-CSRF-Token':c.get('/api/auth/me').json()['csrf']}
+    def post(c,h,path,data,status=201):
+        r=c.post(path,json=data,headers=h);self.assertEqual(r.status_code,status,r.text);return r.json()
+    a,an=org('a');b,bn=org('b');ca,ha=login(an);cb,hb=login(bn)
+    branch=post(ca,ha,'/api/workspace/branches',{'name':'Dar'})['id']
+    other_branch=post(ca,ha,'/api/workspace/branches',{'name':'Tanga'})['id']
+    dept=post(ca,ha,'/api/workspace/departments',{'name':'Operations','branch_id':branch})['id']
+    foreign=post(cb,hb,'/api/workspace/branches',{'name':'Foreign'})['id']
+    post(ca,ha,'/api/workspace/departments',{'name':'Cross tenant','branch_id':foreign},404)
+    def member(suffix,role,branch_id=None,department_id=None):
+        name=prefix+suffix
+        i=post(ca,ha,'/api/workspace/members',{'username':name,'password':pw,'org_role':role,'branch_id':branch_id,'department_id':department_id})['id']
+        c,h=login(name);return i,c,h
+    manager,cm,hm=member('manager','branch_manager',branch)
+    analyst,cu,hu=member('analyst','investigator',branch,dept)
+    reviewer,cv,hv=member('reviewer','reviewer',branch,dept)
+    post(cm,hm,'/api/workspace/members',{'username':prefix+'escalate','password':pw,'org_role':'org_admin'},403)
+    post(cu,hu,'/cases',{'title':'forged','branch_id':other_branch},403)
+    text='Long fictional case note. '*1000
+    caseid=post(cu,hu,'/cases',{'title':'Case A','description':text,'objective':'Check records','priority':'high'})['id']
+    second=post(ca,ha,'/cases',{'title':'Other branch','branch_id':other_branch})['id']
+    self.assertEqual(cu.get('/cases/'+caseid).json()['description'],text.strip())
+    self.assertEqual(cm.get('/cases/'+caseid).status_code,200)
+    self.assertEqual(cm.get('/cases/'+second).status_code,404)
+    self.assertEqual(ca.get('/cases/'+caseid).status_code,200)
+    self.assertEqual(cb.get('/cases/'+caseid).status_code,404)
+    self.assertEqual(self.c.get('/cases/'+caseid).status_code,404)
+    self.assertEqual(cb.get('/cases/'+caseid+'/report').status_code,404)
+    item=cu.post('/cases/'+caseid+'/evidence',headers=hu,files={'file':('private.txt',b'fictional private case evidence')})
+    self.assertEqual(item.status_code,201,item.text)
+    eid=item.json()['id']
+    self.assertEqual(cb.get(f'/cases/{caseid}/evidence/{eid}/download').status_code,404)
+    self.assertEqual(self.c.get(f'/cases/{caseid}/evidence/{eid}').status_code,404)
+    self.assertEqual(ca.get(f'/cases/{caseid}/evidence/{eid}').status_code,200)
+    self.assertEqual(cv.get('/cases/'+caseid).status_code,404)
+    post(cu,hu,'/cases/'+caseid+'/access',{'username':prefix+'reviewer'},200)
+    self.assertEqual(cv.get('/cases/'+caseid).status_code,200)
+    post(cv,hv,'/cases/'+caseid+'/claims',{'text':'bad','source':'test'},403)
+    post(ca,ha,'/cases/'+caseid+'/assign',{'user_id':analyst},200)
+    self.assertEqual(ca.get('/api/admin/users').status_code,403)
+    self.assertEqual(cb.get('/api/commercial/organizations').status_code,403)
+    self.assertEqual(ca.get('/api/commercial/organizations/'+b+'/members').status_code,403)
+    self.assertEqual(cm.post('/api/workspace/members/'+analyst+'/reset',headers=hm,json={'password':'new-test-password-long'}).status_code,200)
+    self.assertEqual(cu.get('/cases').status_code,401)
+    self.assertEqual(cu.post('/api/auth/login',json={'username':prefix+'analyst','password':'new-test-password-long'}).status_code,200)
+    amount={'amount_minor':50000,'currency':'TZS','reference':'fictional-1','paid_on':'2026-12-21'}
+    self.post('/api/commercial/organizations/'+a+'/payments',amount,201)
+    self.post('/api/commercial/organizations/'+a+'/payments',amount,409)
+    self.assertEqual(len(self.c.get('/api/commercial/organizations/'+a+'/payments').json()),1)
+    self.post_status(a,'suspended')
+    self.assertEqual(cu.get('/cases').status_code,401)
+    self.assertEqual(cb.get('/cases').status_code,200)
+    for c in (ca,cb,cm,cu,cv):c.close()
+ def post_status(self,oid,status):
+    r=self.c.patch('/api/commercial/organizations/'+oid,json={'status':status,'plan':'Business'},headers=self.h)
+    self.assertEqual(r.status_code,200,r.text)
+ def test_enterprise_document_upload_and_background(self):
+    from openpyxl import Workbook
+    cid=self.post('/cases',{'title':'Fictional background','description':'Long text '*2100,'objective':'Check invoice'},201)['id']
+    self.assertEqual(len(self.c.get('/cases/'+cid).json()['description']),20999)
+    w=Workbook();w.active.append(['Synthetic item',123]);buf=io.BytesIO();w.save(buf)
+    r=self.c.post('/cases/'+cid+'/evidence',headers=self.h,files={'file':('records.xlsx',buf.getvalue(),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')})
+    self.assertEqual(r.status_code,201,r.text)
+    eid=r.json()['id'];self.assertIn('Synthetic item',self.c.get('/cases/'+cid+'/evidence/'+eid).json()['content'])
+    result=self.post('/cases/'+cid+'/analyse',{})
+    self.assertIn('background-'+cid,result['references'])
+    self.assertFalse(self.c.get('/cases/'+cid+'/report').json()['latest_analysis']['stale'])
+    with S.db() as d:self.assertTrue(d.one('SELECT description FROM cases WHERE id=?',(cid,))['description'].startswith('enc:'))
+    self.assertEqual(self.c.patch('/cases/'+cid,json={'title':'Updated','description':'Different background'},headers=self.h).status_code,200)
+    self.assertTrue(self.c.get('/cases/'+cid+'/report').json()['latest_analysis']['stale'])
+ def test_public_registration_approval_expiry(self):
+    name='public'+S.uid()[:10];pw='test-signup-password'
+    with TestClient(app) as c:
+        r=c.post('/api/register',json={'name':'Fictional individual','kind':'individual','contact':'fake@example.invalid','username':name,'password':pw})
+        self.assertEqual(r.status_code,201,r.text);oid=r.json()['id']
+        self.assertEqual(c.post('/api/auth/login',json={'username':name,'password':pw}).status_code,401)
+        self.post_status(oid,'active')
+        self.assertEqual(c.post('/api/auth/login',json={'username':name,'password':pw}).status_code,200)
+        self.assertEqual(c.get('/api/workspace').json()['organization']['id'],oid)
+        r=self.c.patch('/api/commercial/organizations/'+oid,json={'status':'active','plan':'Personal','expires_on':'2000-01-01'},headers=self.h)
+        self.assertEqual(r.status_code,200,r.text)
+        self.assertEqual(c.get('/cases').status_code,401)
+        self.assertEqual(c.post('/api/auth/login',json={'username':name,'password':pw}).status_code,401)
 if __name__=='__main__':unittest.main()

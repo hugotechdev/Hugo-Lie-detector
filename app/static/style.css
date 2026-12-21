@@ -467,3 +467,9 @@ dialog{border-radius:16px;padding:20px}
 .web-update button{width:auto;min-height:36px;padding:6px 12px;flex:0 0 auto}
 @media(max-width:720px){.web-update{margin:8px 12px 0}.web-update button{min-height:44px}}
 @media print{.web-update{display:none!important}}
+
+/* Enterprise v4 — workspace controls remain compact */
+#registerLink{display:block;margin:12px auto 0;padding:8px 12px;min-height:44px}
+#dialogBody textarea[maxlength="100000"]{min-height:180px;resize:vertical}
+.result-text{white-space:pre-wrap;overflow-wrap:anywhere}
+#view .table-wrap{max-width:100%;overflow:auto}

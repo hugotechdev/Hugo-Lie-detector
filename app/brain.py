@@ -114,16 +114,18 @@ def provider(data,allowed):
         return {'mode':'provider','model':model,'suggestions':out,'notice':'Unverified model suggestions; check references and review manually.'}
     except (Exception,) as e:
         return {'mode':'unavailable','message':'Provider failed or returned invalid output. Local findings retained.','error_type':type(e).__name__}
-def fingerprint(claims,evidence):
+def fingerprint(claims,evidence,brief=None):
     data={'claims':claims,'evidence':[{'id':e['id'],'sha256':e['sha256'],'status':e.get('status'),'extraction':e.get('extraction'),'content_hash':hashlib.sha256(e.get('content','').encode()).hexdigest()} for e in evidence]}
+    if brief:data['brief']=brief
     return hashlib.sha256(json.dumps(data,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
-def analyze(d,claims,evidence,focus='all',language='sw',question='',allow_external=False,context=()):
+def analyze(d,claims,evidence,focus='all',language='sw',question='',allow_external=False,context=(),brief=None):
     mods=MODES.get(focus,MODES['all']);base=baseline(claims,evidence)
-    query=focus+' '+question+' '+ ' '.join(x.get('text','')[:300] for x in list(context)[-4:] if x.get('role')=='user')+' '+ ' '.join(c['text'][:500] for c in claims[:10])
+    query=focus+' '+question+' '+str(brief or '')[:2000]+' '+ ' '.join(x.get('text','')[:300] for x in list(context)[-4:] if x.get('role')=='user')+' '+ ' '.join(c['text'][:500] for c in claims[:10])
     knowledge=retrieve(d,query,[MODULES[x] for x in mods],7)
     references={c['id']:{'kind':'claim','source':c['source'],'quote':c['text'][:1000]} for c in claims[:35]}
     for e in evidence[:10]:references[e['id']]={'kind':'evidence','source':e['filename'],'sha256':e['sha256'],'status':e.get('status','unverified')}
+    if brief:references[brief['id']]={'kind':'case_background','source':'User-entered case background (unverified)','status':'unverified'}
     for k in knowledge:references[k['id']]={'kind':'knowledge','source':k['title'],'reference':k['reference'],'quote':k['content'],'status':k['status'],'version':k['version']}
-    payload={'language':language,'focus':focus,'question':question[:2000],'conversation':list(context)[-6:],'claims':claims[:35],'evidence':[{'id':e['id'],'filename':e['filename'],'text':e.get('content','')[:4000]} for e in evidence[:10]],'knowledge':knowledge,'local_findings':base}
+    payload={'language':language,'focus':focus,'question':question[:2000],'case_background':{**brief,'description':brief['description'][:30000]} if brief else None,'conversation':list(context)[-6:],'claims':claims[:35],'evidence':[{'id':e['id'],'filename':e['filename'],'text':e.get('content','')[:12000]} for e in evidence[:10]],'knowledge':knowledge,'local_findings':base}
     ai=provider(payload,set(references)) if allow_external else {'mode':'local','message':'External processing not requested or consent not recorded.'}
-    return {'engine_version':VERSION,'focus':focus,'mode':ai['mode'],'baseline':base,'modules':module_results(mods,claims,evidence,base,language),'references':references,'knowledge':knowledge,'provider':ai,'limitations':['Local checks are limited rules, not exhaustive semantic verification (pairwise comparison capped at first 150 claims). Extracted media and document text may contain errors.','Starter notes require expert review.','Human review required; no truthfulness or guilt score.'],'input_digest':fingerprint(claims,evidence)}
+    return {'engine_version':VERSION,'focus':focus,'mode':ai['mode'],'baseline':base,'modules':module_results(mods,claims,evidence,base,language),'references':references,'knowledge':knowledge,'provider':ai,'limitations':['Local checks are limited rules, not exhaustive semantic verification (pairwise comparison capped at first 150 claims). Extracted media and document text may contain errors.','Starter notes require expert review.','Human review required; no truthfulness or guilt score.'],'input_digest':fingerprint(claims,evidence,brief)}

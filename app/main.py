@@ -6,6 +6,7 @@ from typing import Literal
 from fastapi import FastAPI,Depends,HTTPException,Request,UploadFile,File,WebSocket
 from fastapi.responses import FileResponse,HTMLResponse,Response,JSONResponse
 from pydantic import BaseModel,Field,ConfigDict
+from . import enterprise as E
 from . import storage as S,brain,knowledge,media,acoustics,vision,live_transcription,mobile_updates,interview as copilot
 ROOT=Path(__file__).parent
 @asynccontextmanager
@@ -14,7 +15,7 @@ async def lifespan(app):
     with S.db() as d:
         knowledge.seed(d);knowledge.seed_v3(d)
     yield
-app=FastAPI(title='HUGO LIE DETECTOR',version='3.3.3',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(title='HUGO LIE DETECTOR',version='4.0.0',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 @app.middleware('http')
 async def headers(request,call_next):
     try: length=int(request.headers.get('content-length','0'))
@@ -34,7 +35,11 @@ class NewUser(Credentials):
     role:Literal['admin','analyst','viewer']='analyst'
 class CaseIn(Model):
     title:str=Field(min_length=1,max_length=150)
-    description:str=Field(default='',max_length=2500)
+    description:str=Field(default='',max_length=100000)
+    priority:Literal['normal','high','urgent']='normal'
+    objective:str=Field(default='',max_length=10000)
+    branch_id:str|None=None
+    department_id:str|None=None
     state:Literal['open','closed']='open'
 class ClaimIn(Model):
     text:str=Field(min_length=1,max_length=5000)
@@ -62,7 +67,7 @@ class Msg(Model):
 class InterviewIn(Model):
     title:str=Field(min_length=1,max_length=150)
     objective:str=Field(default='',max_length=2000)
-    context:str=Field(default='',max_length=4000)
+    context:str=Field(default='',max_length=100000)
     mode:Literal['audio','video']='audio'
 class QuickInterviewIn(InterviewIn):
     case_id:str|None=Field(default=None,max_length=100)
@@ -109,8 +114,10 @@ def user(request:Request):
     token=request.cookies.get('tia_session','')
     if not token:error(401,'Login required')
     with S.db() as d:
-        u=d.one('SELECT u.id,u.username,u.role,u.language,u.active,s.csrf,s.expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=?',(S.digest(token),))
+        u=d.one('SELECT u.id,u.username,u.role,u.language,u.active,u.organization_id,u.branch_id,u.department_id,u.org_role,s.csrf,s.expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=?',(S.digest(token),))
     if not u or not u['active'] or u['expires']<int(time.time()):error(401,'Session expired')
+    with S.db() as d:
+        if not E.active(d,u):error(401,'Organization or subscription inactive')
     if request.method not in ('GET','HEAD','OPTIONS'):
         origin=request.headers.get('origin')
         if origin and origin not in ('https://'+request.headers.get('host',''),'http://'+request.headers.get('host','')):error(403,'Origin not permitted')
@@ -120,16 +127,14 @@ def writer(u=Depends(user)):
     if u['role']=='viewer':error(403,'Read-only account')
     return u
 def admin(u=Depends(user)):
-    if u['role']!='admin':error(403,'Administrator required')
+    if u['role']!='admin' or u.get('organization_id'):error(403,'Administrator required')
     return u
-def case(d,cid,u):
-    c=d.one('SELECT * FROM cases WHERE id=? AND owner_id=?',(cid,u['id']))
-    if not c and u['role']=='viewer':c=d.one('SELECT c.* FROM cases c JOIN case_access a ON a.case_id=c.id WHERE c.id=? AND a.user_id=?',(cid,u['id']))
-    if not c:error(404,'Case not found')
-    return c
+def case(d,cid,u):return E.case_row(d,cid,u)
 def consent(d,cid,scope):
     r=d.one('SELECT granted FROM consents WHERE case_id=? AND scope=? ORDER BY created_at DESC,id DESC LIMIT 1',(cid,scope))
     return bool(r and r['granted'])
+def case_brief(c):
+    return {'id':'background-'+c['id'],'description':c.get('description',''),'objective':c.get('objective',''),'status':'unverified'} if c.get('description') or c.get('objective') else None
 def records(d,cid,u):
     case(d,cid,u)
     claims=d.all('SELECT * FROM claims WHERE case_id=? ORDER BY created_at,id',(cid,))
@@ -140,6 +145,7 @@ def audit(d,u,action,subject=None,detail=''):S.log(d,u['id'],action,subject,deta
 def get_chat(d,i,u):
     c=d.one('SELECT * FROM chats WHERE id=? AND user_id=?',(i,u['id']))
     if not c:error(404,'Conversation not found')
+    if c['case_id']:case(d,c['case_id'],u)
     return c
 def get_interview(d,cid,i,u):
     case(d,cid,u);r=d.one('SELECT * FROM interviews WHERE id=? AND case_id=?',(i,cid))
@@ -158,7 +164,7 @@ def mobile_releases():return mobile_updates.latest()
 @app.get('/health')
 def health():
     with S.db() as d:d.one('SELECT 1 AS ok')
-    return {'status':'ok','version':'3.3.3'}
+    return {'status':'ok','version':'4.0.0'}
 @app.get('/')
 @app.get('/login')
 def home():return FileResponse(ROOT/'static'/'index.html')
@@ -171,7 +177,7 @@ def login(b:Credentials,request:Request):
     key=(request.client.host if request.client else 'unknown')+':'+b.username.casefold();limit('login:'+key)
     with S.db() as d:
         u=d.one('SELECT * FROM users WHERE username=?',(b.username.lower(),))
-        if not u or not u['active'] or not S.password_ok(b.password,u['password_hash']):error(401,'Incorrect credentials')
+        if not u or not u['active'] or not E.active(d,u) or not S.password_ok(b.password,u['password_hash']):error(401,'Incorrect credentials')
         if u['mfa_secret'] and not totp(S.decrypt(u['mfa_secret']),b.otp):error(401,'Authenticator code required or invalid')
         token=secrets.token_urlsafe(48);csrf=secrets.token_urlsafe(28)
         d.run('INSERT INTO sessions(id,user_id,csrf,expires,created_at) VALUES(?,?,?,?,?)',(S.digest(token),u['id'],csrf,int(time.time())+8*3600,S.now()));audit(d,u,'login')
@@ -213,7 +219,7 @@ def mfa_confirm(b:MFAIn,u=Depends(user)):
     return {'enabled':True}
 @app.get('/api/admin/users')
 def users(u=Depends(admin)):
-    with S.db() as d:return d.all('SELECT id,username,role,language,active,created_at FROM users ORDER BY created_at')
+    with S.db() as d:return d.all('SELECT id,username,role,language,active,created_at FROM users WHERE organization_id IS NULL ORDER BY created_at')
 @app.post('/api/admin/users',status_code=201)
 def create_user(b:NewUser,u=Depends(admin)):
     if not re.fullmatch(r'[a-zA-Z0-9_.-]{3,64}',b.username):error(422,'Username must contain 3–64 letters, numbers, dot, underscore or hyphen')
@@ -225,27 +231,25 @@ def create_user(b:NewUser,u=Depends(admin)):
 def reset_user(i:str,b:PasswordIn,u=Depends(admin)):
     if i==u['id']:error(400,'Use account password change')
     with S.db() as d:
-        if not d.one('SELECT id FROM users WHERE id=?',(i,)):error(404,'User not found')
+        if not d.one('SELECT id FROM users WHERE id=? AND organization_id IS NULL',(i,)):error(404,'User not found')
         d.run('UPDATE users SET password_hash=?,mfa_secret=NULL WHERE id=?',(S.password_hash(b.password),i));d.run('DELETE FROM sessions WHERE user_id=?',(i,));audit(d,u,'user_reset',i)
     return {'ok':True}
 @app.post('/api/admin/users/{i}/toggle')
 def toggle_user(i:str,u=Depends(admin)):
     if i==u['id']:error(400,'Cannot deactivate own account')
     with S.db() as d:
-        r=d.one('SELECT active FROM users WHERE id=?',(i,))
+        r=d.one('SELECT active FROM users WHERE id=? AND organization_id IS NULL',(i,))
         if not r:error(404,'User not found')
         active=1-r['active'];d.run('UPDATE users SET active=? WHERE id=?',(active,i));d.run('DELETE FROM sessions WHERE user_id=?',(i,));audit(d,u,'user_status',i,str(active))
     return {'active':active}
 @app.get('/cases')
 def list_cases(u=Depends(user)):
-    with S.db() as d:
-        if u['role']=='viewer':return d.all('SELECT c.* FROM cases c JOIN case_access a ON a.case_id=c.id WHERE a.user_id=? ORDER BY c.created_at DESC LIMIT 500',(u['id'],))
-        return d.all('SELECT * FROM cases WHERE owner_id=? ORDER BY created_at DESC LIMIT 500',(u['id'],))
+    with S.db() as d:return E.case_list(d,u)
 @app.post('/cases',status_code=201)
 def create_case(b:CaseIn,u=Depends(writer)):
     i=S.uid()
     with S.db() as d:
-        d.run('INSERT INTO cases(id,title,description,state,owner_id,created_at) VALUES(?,?,?,?,?,?)',(i,b.title,b.description,b.state,u['id'],S.now()));audit(d,u,'case_created',i)
+        E.insert_case(d,i,u,b.title,b.description,b.state,b.branch_id,b.department_id,b.priority,b.objective);audit(d,u,'case_created',i)
         return case(d,i,u)
 @app.get('/cases/{cid}')
 def one_case(cid:str,u=Depends(user)):
@@ -253,7 +257,9 @@ def one_case(cid:str,u=Depends(user)):
 @app.patch('/cases/{cid}')
 def update_case(cid:str,b:CaseIn,u=Depends(writer)):
     with S.db() as d:
-        case(d,cid,u);d.run('UPDATE cases SET title=?,description=?,state=? WHERE id=?',(b.title,b.description,b.state,cid));audit(d,u,'case_updated',cid);return case(d,cid,u)
+        old=case(d,cid,u)
+        fields=b.model_fields_set
+        d.run('UPDATE cases SET title=?,description=?,state=?,priority=?,objective=? WHERE id=?',(b.title,S.encrypt(b.description if 'description' in fields else old['description']),b.state if 'state' in fields else old['state'],b.priority if 'priority' in fields else old['priority'],S.encrypt(b.objective if 'objective' in fields else old['objective']),cid));audit(d,u,'case_updated',cid);return case(d,cid,u)
 @app.delete('/cases/{cid}',status_code=204)
 def delete_case(cid:str,u=Depends(writer)):
     with S.db() as d:
@@ -269,8 +275,8 @@ def case_access(cid:str,u=Depends(writer)):
 @app.post('/cases/{cid}/access')
 def share_case(cid:str,b:ShareIn,u=Depends(writer)):
     with S.db() as d:
-        case(d,cid,u);v=d.one("SELECT id,username FROM users WHERE username=? AND active=1 AND role='viewer'",(b.username.lower(),))
-        if not v:error(404,'Active viewer account required')
+        c=case(d,cid,u);v=d.one("SELECT id,username,organization_id FROM users WHERE username=? AND active=1 AND role='viewer'",(b.username.lower(),))
+        if not v or v['organization_id']!=c.get('organization_id'):error(404,'Active viewer account in this workspace required')
         if not d.one('SELECT user_id FROM case_access WHERE case_id=? AND user_id=?',(cid,v['id'])):d.run('INSERT INTO case_access(case_id,user_id,created_at) VALUES(?,?,?)',(cid,v['id'],S.now()))
         audit(d,u,'case_shared',cid,v['id']);return v
 @app.delete('/cases/{cid}/access/{i}',status_code=204)
@@ -429,7 +435,7 @@ def quick_interview(b:QuickInterviewIn,u=Depends(writer)):
         if b.case_id:
             if case(d,cid,u)['state']=='closed':error(409,'Case is closed')
         else:
-            d.run('INSERT INTO cases(id,title,description,state,owner_id,created_at) VALUES(?,?,?,?,?,?)',(cid,b.title,b.objective,'open',u['id'],S.now()))
+            E.insert_case(d,cid,u,b.title,b.context or b.objective,objective=b.objective)
             audit(d,u,'case_created',cid)
         d.run('INSERT INTO interviews(id,case_id,title,created_at,objective,context,mode) VALUES(?,?,?,?,?,?,?)',(i,cid,b.title,S.now(),b.objective,b.context,b.mode))
         audit(d,u,'interview_created',i)
@@ -555,10 +561,11 @@ live_accounts=set()
 live_lock=threading.Lock()
 def live_authorize(token,cid,i,csrf_token):
     with S.db() as d:
-        u=d.one('SELECT u.id,u.username,u.role,u.active,s.csrf,s.expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=?',(S.digest(token),))
+        u=d.one('SELECT u.id,u.username,u.role,u.active,u.organization_id,u.branch_id,u.department_id,u.org_role,s.csrf,s.expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=?',(S.digest(token),))
         if not u or not u['active'] or u['expires']<int(time.time()) or u['role']=='viewer':return None
         if not hmac.compare_digest(u['csrf'],csrf_token):return None
-        if not d.one('SELECT id FROM cases WHERE id=? AND owner_id=?',(cid,u['id'])):return None
+        try:case(d,cid,u)
+        except HTTPException:return None
         if not d.one('SELECT id FROM interviews WHERE id=? AND case_id=?',(i,cid)):return None
         if not consent(d,cid,'media') or not consent(d,cid,'external_ai'):return None
         return u
@@ -614,11 +621,11 @@ def report(cid:str,u=Depends(user)):
         analyses=d.all('SELECT id,kind,created_at FROM tia_analyses WHERE case_id=? ORDER BY created_at DESC LIMIT 30',(cid,))
         latest=d.one('SELECT id,kind,result,created_at FROM tia_analyses WHERE case_id=? ORDER BY created_at DESC LIMIT 1',(cid,))
         if latest:
-            data=json.loads(S.decrypt(latest['result']));latest['result']=data;latest['stale']=data.get('input_digest')!=brain.fingerprint(claims,ev)
+            data=json.loads(S.decrypt(latest['result']));latest['result']=data;latest['stale']=data.get('input_digest')!=brain.fingerprint(claims,ev,case_brief(c))
     return {'case':c,'claims':claims,'evidence':[{k:v for k,v in e.items() if k!='content'} for e in ev],'summary':{'claim_count':len(claims),'reviewed':b['counts']['supported']+b['counts']['contradicted'],'unverified':b['counts']['unverified']},'same_wording_pairs':b['repetitions'],'conflicts':b['conflicts'],'assessment':b['assessment'],'follow_up':b['next_steps'],'metrics':b['counts'],'analyses':analyses,'latest_analysis':latest}
 @app.get('/cases/{cid}/report.txt')
 def report_txt(cid:str,u=Depends(user)):
-    r=report(cid,u);lines=['HUGO LIE DETECTOR',r['case']['title'],r['assessment'],'','STATEMENTS']
+    r=report(cid,u);lines=['HUGO LIE DETECTOR',r['case']['title'],r['assessment'],'','CASE BACKGROUND (user-entered, unverified)',r['case'].get('description',''),'OBJECTIVE',r['case'].get('objective',''),'','STATEMENTS']
     for c in r['claims']:lines.append(f"[{c['id']}] {c['text']} | {c['source']} | {c['review_status']}")
     lines.append('\nPOTENTIAL CONTRADICTIONS')
     for c in r['conflicts']:lines.append(', '.join(c['claim_ids'])+' | '+c['finding']+' | '+c['question'])
@@ -637,7 +644,7 @@ def analyse(cid:str,b:AnalysisIn,u=Depends(writer)):
     with S.db() as d:
         claims,ev=records(d,cid,u)
         if b.external and not consent(d,cid,'external_ai'):error(403,'External processing consent required')
-        result=brain.analyze(d,claims,ev,b.focus,b.language,allow_external=b.external)
+        result=brain.analyze(d,claims,ev,b.focus,b.language,allow_external=b.external,brief=case_brief(case(d,cid,u)))
     i=S.uid()
     with S.db() as d:
         case(d,cid,u)
@@ -652,7 +659,15 @@ def analyses(cid:str,u=Depends(user)):
         return rows
 @app.get('/api/chats')
 def chats(u=Depends(user)):
-    with S.db() as d:return d.all('SELECT * FROM chats WHERE user_id=? ORDER BY created_at DESC LIMIT 100',(u['id'],))
+    with S.db() as d:
+        rows=d.all('SELECT * FROM chats WHERE user_id=? ORDER BY created_at DESC LIMIT 100',(u['id'],))
+        visible=[]
+        for r in rows:
+            try:
+                if r['case_id']:case(d,r['case_id'],u)
+                visible.append(r)
+            except HTTPException:pass
+        return visible
 @app.post('/api/chats',status_code=201)
 def new_chat(b:ChatIn,u=Depends(writer)):
     i=S.uid()
@@ -678,7 +693,7 @@ def message(i:str,b:Msg,u=Depends(writer)):
         if b.external and (not c['case_id'] or not consent(d,c['case_id'],'external_ai')):error(403,'External chat requires case-linked consent')
         previous=d.all('SELECT role,text FROM messages WHERE chat_id=? ORDER BY created_at DESC LIMIT 6',(i,))
         ctx=[{'role':x['role'],'text':S.decrypt(x['text'])[:1500]} for x in reversed(previous)]
-        result=brain.analyze(d,claims,ev,'research',b.language,b.text,b.external,ctx)
+        result=brain.analyze(d,claims,ev,'research',b.language,b.text,b.external,ctx,brief=case_brief(case(d,c['case_id'],u)) if c['case_id'] else None)
     ai=result['provider']
     if ai['mode']=='provider':
         answer='\n\n'.join(k.replace('_',' ').title()+':\n'+'\n'.join('- '+x['text']+(' ['+', '.join(x['refs'])+']' if x['refs'] else '') for x in v) for k,v in ai['suggestions'].items())
@@ -745,7 +760,7 @@ def search(q:str='',u=Depends(user)):
     with S.db() as d:return knowledge.retrieve(d,q[:2000],limit=10)
 @app.get('/api/admin/audit')
 def audits(u=Depends(admin)):
-    with S.db() as d:return d.all('SELECT * FROM tia_audit ORDER BY created_at DESC LIMIT 300')
+    with S.db() as d:return d.all('SELECT a.* FROM tia_audit a WHERE a.actor IN (SELECT id FROM users WHERE organization_id IS NULL) ORDER BY created_at DESC LIMIT 300')
 @app.get('/api/admin/system')
 def system(u=Depends(admin)):
     return {'engine':brain.VERSION,'provider_configured':bool(os.getenv('OPENAI_API_KEY')),'provider_model':os.getenv('OPENAI_MODEL','gpt-4.1-mini'),'database':'postgresql' if S.POSTGRES else 'sqlite','modules':brain.MODULES,'modes':list(brain.MODES),'media_tools':{k:bool(__import__('shutil').which(k)) for k in ('ffmpeg','ffprobe','tesseract')}}
@@ -763,3 +778,175 @@ def evaluation_history(u=Depends(admin)):
         rows=d.all('SELECT * FROM evaluation_runs ORDER BY created_at DESC LIMIT 30')
         for r in rows:r['result']=json.loads(r['result'])
         return rows
+
+# Enterprise management: global administrators see commercial metadata; case access stays tenant-scoped.
+class Registration(Model):
+    name:str=Field(min_length=2,max_length=150)
+    kind:Literal['individual','company','institution']='company'
+    contact:str=Field(min_length=3,max_length=150)
+    username:str=Field(min_length=3,max_length=64)
+    password:str=Field(min_length=12,max_length=200)
+class OrgSettings(Model):
+    status:Literal['pending','active','suspended']='active'
+    plan:Literal['Personal','Professional','Business','Enterprise']
+    expires_on:str=Field(default='',max_length=10)
+class UnitIn(Model):
+    name:str=Field(min_length=2,max_length=120)
+    branch_id:str|None=None
+class MemberIn(Model):
+    username:str=Field(min_length=3,max_length=64)
+    password:str=Field(min_length=12,max_length=200)
+    org_role:Literal['org_admin','branch_manager','department_manager','investigator','analyst','reviewer','viewer']
+    branch_id:str|None=None
+    department_id:str|None=None
+class Assignment(Model):
+    user_id:str=Field(min_length=1,max_length=64)
+class PaymentIn(Model):
+    amount_minor:int=Field(gt=0,le=10**12)
+    currency:Literal['TZS','USD','EUR']='TZS'
+    reference:str=Field(min_length=2,max_length=120)
+    paid_on:str=Field(min_length=10,max_length=10)
+def valid_date(value):
+    import datetime
+    try:
+        if datetime.date.fromisoformat(value).isoformat()!=value:raise ValueError()
+    except ValueError:error(422,'Use YYYY-MM-DD')
+def check_username(d,name):
+    if not re.fullmatch(r'[a-zA-Z0-9_.-]{3,64}',name):error(422,'Use letters, numbers, dot, hyphen or underscore')
+    if d.one('SELECT id FROM users WHERE username=?',(name.lower(),)):error(409,'Username exists')
+def register_workspace(d,b):
+    check_username(d,b.username);oid=S.uid();uid=S.uid()
+    d.run('INSERT INTO organizations(id,name,kind,contact,plan,status,created_at) VALUES(?,?,?,?,?,?,?)',(oid,b.name,b.kind,b.contact,'Personal' if b.kind=='individual' else 'Business','pending',S.now()))
+    d.run('INSERT INTO users(id,username,password_hash,role,created_at,organization_id,org_role) VALUES(?,?,?,?,?,?,?)',(uid,b.username.lower(),S.password_hash(b.password),'analyst',S.now(),oid,'org_admin'))
+    S.log(d,uid,'organization_registered',oid)
+    return {'id':oid,'status':'pending'}
+@app.post('/api/register',status_code=201)
+def register(b:Registration,request:Request):
+    limit('register:'+(request.client.host if request.client else 'unknown'),5,3600)
+    origin=request.headers.get('origin')
+    if origin and origin not in ('https://'+request.headers.get('host',''),'http://'+request.headers.get('host','')):error(403,'Origin not permitted')
+    with S.db() as d:return register_workspace(d,b)
+@app.post('/api/commercial/organizations',status_code=201)
+def create_organization(b:Registration,u=Depends(admin)):
+    with S.db() as d:return register_workspace(d,b)
+@app.get('/api/commercial/organizations')
+def commercial(u=Depends(admin)):
+    with S.db() as d:
+        return d.all("""SELECT o.*,(SELECT COUNT(*) FROM users u WHERE u.organization_id=o.id) AS users,
+        (SELECT COUNT(*) FROM users u WHERE u.organization_id=o.id AND u.active=1) AS enabled_users,
+        (SELECT COUNT(*) FROM cases c WHERE c.organization_id=o.id) AS cases,
+        (SELECT COUNT(*) FROM branches b WHERE b.organization_id=o.id) AS branches,
+        (SELECT COUNT(*) FROM tia_analyses a JOIN cases c ON c.id=a.case_id WHERE c.organization_id=o.id) AS analyses,
+        (SELECT COUNT(*) FROM tia_evidence e JOIN cases c ON c.id=e.case_id WHERE c.organization_id=o.id AND (e.mime LIKE 'audio/%' OR e.mime LIKE 'video/%')) AS recordings,
+        (SELECT COUNT(*) FROM departments x WHERE x.organization_id=o.id) AS departments,
+        (SELECT COUNT(*) FROM tia_evidence e JOIN cases c ON c.id=e.case_id WHERE c.organization_id=o.id) AS evidence,
+        (SELECT COUNT(*) FROM sessions s JOIN users u ON u.id=s.user_id WHERE u.organization_id=o.id AND s.expires>?) AS sessions
+        FROM organizations o ORDER BY created_at DESC""",(int(time.time()),))
+@app.patch('/api/commercial/organizations/{oid}')
+def commercial_status(oid:str,b:OrgSettings,u=Depends(admin)):
+    if b.expires_on:valid_date(b.expires_on)
+    with S.db() as d:
+        if not d.one('SELECT id FROM organizations WHERE id=?',(oid,)):error(404,'Organization not found')
+        d.run('UPDATE organizations SET status=?,plan=?,expires_on=? WHERE id=?',(b.status,b.plan,b.expires_on,oid))
+        if b.status!='active':d.run('DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE organization_id=?)',(oid,))
+        audit(d,u,'organization_status',oid,b.status)
+    return {'ok':True}
+@app.get('/api/commercial/organizations/{oid}/payments')
+def payments(oid:str,u=Depends(admin)):
+    with S.db() as d:return d.all('SELECT * FROM commercial_payments WHERE organization_id=? ORDER BY paid_on DESC',(oid,))
+@app.post('/api/commercial/organizations/{oid}/payments',status_code=201)
+def record_payment(oid:str,b:PaymentIn,u=Depends(admin)):
+    valid_date(b.paid_on)
+    with S.db() as d:
+        if not d.one('SELECT id FROM organizations WHERE id=?',(oid,)):error(404,'Organization not found')
+        if d.one('SELECT id FROM commercial_payments WHERE organization_id=? AND reference=?',(oid,b.reference)):error(409,'Payment reference already recorded')
+        i=S.uid();d.run('INSERT INTO commercial_payments(id,organization_id,amount_minor,currency,reference,paid_on,created_at) VALUES(?,?,?,?,?,?,?)',(i,oid,b.amount_minor,b.currency,b.reference,b.paid_on,S.now()));audit(d,u,'payment_recorded',i,oid)
+    return {'id':i}
+@app.get('/api/workspace')
+def workspace(u=Depends(user)):
+    with S.db() as d:
+        u=E.membership(d,u);oid=u.get('organization_id')
+        if not oid:return {'organization':None,'branches':[],'departments':[],'members':[]}
+        org=d.one('SELECT id,name,kind,plan,status,expires_on FROM organizations WHERE id=?',(oid,))
+        branches=d.all('SELECT * FROM branches WHERE organization_id=? ORDER BY name',(oid,)) if u['org_role']=='org_admin' else d.all('SELECT * FROM branches WHERE organization_id=? AND id=?',(oid,u['branch_id']))
+        departments=d.all('SELECT * FROM departments WHERE organization_id=? ORDER BY name',(oid,)) if u['org_role']=='org_admin' else d.all('SELECT * FROM departments WHERE organization_id=? AND branch_id=?'+(' AND id=?' if u['org_role'] not in ('org_admin','branch_manager') else ''),(oid,u['branch_id'],u['department_id']) if u['org_role'] not in ('org_admin','branch_manager') else (oid,u['branch_id']))
+        members=[]
+        if u['org_role'] in E.MANAGERS:
+            clause,args=E.unit_filter(u)
+            members=d.all('SELECT id,username,org_role,branch_id,department_id,active,created_at FROM users WHERE '+clause+' ORDER BY username',args)
+        return {'organization':org,'branches':branches,'departments':departments,'members':members}
+@app.post('/api/workspace/branches',status_code=201)
+def create_branch(b:UnitIn,u=Depends(user)):
+    with S.db() as d:
+        u=E.manager(d,u)
+        if u['org_role']!='org_admin':error(403,'Organization admin required')
+        oid=u['organization_id']
+        if d.one('SELECT id FROM branches WHERE organization_id=? AND name=?',(oid,b.name)):error(409,'Branch already exists')
+        i=S.uid();d.run('INSERT INTO branches(id,organization_id,name,created_at) VALUES(?,?,?,?)',(i,oid,b.name,S.now()));audit(d,u,'branch_created',i)
+    return {'id':i}
+@app.post('/api/workspace/departments',status_code=201)
+def create_department(b:UnitIn,u=Depends(user)):
+    with S.db() as d:
+        u=E.manager(d,u);oid=u['organization_id']
+        if u['org_role']=='department_manager' or not b.branch_id or (u['org_role']=='branch_manager' and b.branch_id!=u['branch_id']):error(403,'Branch outside scope')
+        if not d.one('SELECT id FROM branches WHERE id=? AND organization_id=?',(b.branch_id,oid)):error(404,'Branch not found')
+        if d.one('SELECT id FROM departments WHERE branch_id=? AND name=?',(b.branch_id,b.name)):error(409,'Department already exists')
+        i=S.uid();d.run('INSERT INTO departments(id,organization_id,branch_id,name,created_at) VALUES(?,?,?,?,?)',(i,oid,b.branch_id,b.name,S.now()));audit(d,u,'department_created',i)
+    return {'id':i}
+@app.post('/api/workspace/members',status_code=201)
+def member_create(b:MemberIn,u=Depends(user)):
+    with S.db() as d:
+        u=E.manager(d,u);oid=u['organization_id'];r=u['org_role']
+        if r!='org_admin' and b.org_role in ('org_admin','branch_manager'):error(403,'Cannot grant senior role')
+        if r=='department_manager' and b.org_role=='department_manager':error(403,'Cannot grant peer manager role')
+        bid=b.branch_id or (u['branch_id'] if r!='org_admin' else None)
+        did=b.department_id or (u['department_id'] if r=='department_manager' else None)
+        if r!='org_admin' and bid!=u['branch_id'] or r=='department_manager' and did!=u['department_id']:error(403,'Outside scope')
+        if bid and not d.one('SELECT id FROM branches WHERE id=? AND organization_id=?',(bid,oid)):error(422,'Invalid branch')
+        if did and not d.one('SELECT id FROM departments WHERE id=? AND branch_id=? AND organization_id=?',(did,bid,oid)):error(422,'Invalid department')
+        if b.org_role=='branch_manager' and (not bid or did):error(422,'Branch manager requires branch only')
+        if b.org_role=='department_manager' and not did:error(422,'Department required')
+        if b.org_role=='org_admin' and (bid or did):error(422,'Organization admin has no unit restriction')
+        check_username(d,b.username);i=S.uid()
+        d.run('INSERT INTO users(id,username,password_hash,role,created_at,organization_id,branch_id,department_id,org_role) VALUES(?,?,?,?,?,?,?,?,?)',(i,b.username.lower(),S.password_hash(b.password),'viewer' if b.org_role in E.READONLY else 'analyst',S.now(),oid,bid,did,b.org_role));audit(d,u,'member_created',i)
+    return {'id':i}
+def managed_member(d,u,i):
+    u=E.manager(d,u);clause,args=E.unit_filter(u)
+    m=d.one('SELECT * FROM users WHERE id=? AND '+clause,(i,*args))
+    if not m or i==u['id'] or m['org_role']=='org_admin' or (u['org_role']!='org_admin' and m['org_role']=='branch_manager') or (u['org_role']=='department_manager' and m['org_role']=='department_manager'):error(404,'Member not manageable')
+    return m
+@app.post('/api/workspace/members/{i}/toggle')
+def member_toggle(i:str,u=Depends(user)):
+    with S.db() as d:
+        m=managed_member(d,u,i);d.run('UPDATE users SET active=? WHERE id=?',(1-m['active'],i));d.run('DELETE FROM sessions WHERE user_id=?',(i,));audit(d,u,'member_status',i)
+    return {'active':1-m['active']}
+@app.post('/cases/{cid}/assign')
+def assign_case(cid:str,b:Assignment,u=Depends(writer)):
+    with S.db() as d:
+        u=E.manager(d,u);c=case(d,cid,u)
+        m=d.one('SELECT * FROM users WHERE id=? AND organization_id=? AND active=1',(b.user_id,u['organization_id']))
+        if not m or m['role']=='viewer' or m['branch_id']!=c['branch_id'] or m['department_id']!=c['department_id']:error(422,'Choose an active writer in the same case unit')
+        d.run('UPDATE cases SET owner_id=? WHERE id=?',(m['id'],cid));audit(d,u,'case_assigned',cid,m['id'])
+    return {'ok':True}
+
+@app.get('/api/commercial/organizations/{oid}/members')
+def customer_members(oid:str,u=Depends(admin)):
+    with S.db() as d:
+        return d.all("""SELECT u.id,u.username,u.org_role,u.active,u.created_at,b.name AS branch,x.name AS department
+            FROM users u LEFT JOIN branches b ON b.id=u.branch_id AND b.organization_id=u.organization_id
+            LEFT JOIN departments x ON x.id=u.department_id AND x.organization_id=u.organization_id
+            WHERE u.organization_id=? ORDER BY u.username""",(oid,))
+@app.post('/api/workspace/members/{i}/reset')
+def member_reset(i:str,b:PasswordIn,u=Depends(user)):
+    with S.db() as d:
+        managed_member(d,u,i)
+        d.run('UPDATE users SET password_hash=?,mfa_secret=NULL WHERE id=?',(S.password_hash(b.password),i))
+        d.run('DELETE FROM sessions WHERE user_id=?',(i,))
+        audit(d,u,'member_password_reset',i)
+    return {'ok':True}
+
+@app.get('/api/workspace/audit')
+def workspace_audit(u=Depends(user)):
+    with S.db() as d:
+        u=E.manager(d,u);clause,args=E.unit_filter(u)
+        return d.all('SELECT a.action,a.created_at,m.username FROM tia_audit a JOIN users m ON m.id=a.actor WHERE m.id IN (SELECT id FROM users WHERE '+clause+') ORDER BY a.created_at DESC LIMIT 100',args)

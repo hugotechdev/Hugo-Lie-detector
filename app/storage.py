@@ -79,10 +79,18 @@ SCHEMA=[
 """CREATE TABLE IF NOT EXISTS media_observations(id TEXT PRIMARY KEY,evidence_id TEXT NOT NULL REFERENCES tia_evidence(id) ON DELETE CASCADE,kind TEXT NOT NULL,result TEXT NOT NULL,created_at TEXT NOT NULL)""",
 """CREATE TABLE IF NOT EXISTS app_settings(k TEXT PRIMARY KEY,v TEXT NOT NULL)""",
 ]
+SCHEMA += [
+"""CREATE TABLE IF NOT EXISTS organizations(id TEXT PRIMARY KEY,name TEXT NOT NULL,kind TEXT NOT NULL,contact TEXT NOT NULL DEFAULT '',plan TEXT NOT NULL,status TEXT NOT NULL,expires_on TEXT DEFAULT '',created_at TEXT NOT NULL)""",
+"""CREATE TABLE IF NOT EXISTS branches(id TEXT PRIMARY KEY,organization_id TEXT NOT NULL REFERENCES organizations(id),name TEXT NOT NULL,created_at TEXT NOT NULL,UNIQUE(organization_id,name))""",
+"""CREATE TABLE IF NOT EXISTS departments(id TEXT PRIMARY KEY,organization_id TEXT NOT NULL REFERENCES organizations(id),branch_id TEXT NOT NULL REFERENCES branches(id),name TEXT NOT NULL,created_at TEXT NOT NULL,UNIQUE(branch_id,name))""",
+"""CREATE TABLE IF NOT EXISTS commercial_payments(id TEXT PRIMARY KEY,organization_id TEXT NOT NULL REFERENCES organizations(id),amount_minor BIGINT NOT NULL,currency TEXT NOT NULL,reference TEXT NOT NULL,paid_on TEXT NOT NULL,created_at TEXT NOT NULL,UNIQUE(organization_id,reference))""",
+]
 ADD={'interviews':{'objective':"TEXT DEFAULT ''",'context':"TEXT DEFAULT ''",'mode':"TEXT DEFAULT 'audio'"},'cases':{'owner_id':'TEXT','description':"TEXT DEFAULT ''",'state':"TEXT DEFAULT 'open'"},
 'claims':{'speaker':"TEXT DEFAULT ''",'event_date':"TEXT DEFAULT ''"},
 'tia_evidence':{'mime':"TEXT DEFAULT 'text/plain'",'raw':"TEXT DEFAULT ''",'status':"TEXT DEFAULT 'unverified'",'review_reason':"TEXT DEFAULT ''",'extraction':"TEXT DEFAULT 'text'"},
 'tia_audit':{'actor':'TEXT','detail':"TEXT DEFAULT ''"}}
+ADD['users']={'organization_id':'TEXT','branch_id':'TEXT','department_id':'TEXT','org_role':'TEXT'}
+ADD['cases'].update({'organization_id':'TEXT','branch_id':'TEXT','department_id':'TEXT','priority':"TEXT DEFAULT 'normal'",'objective':"TEXT DEFAULT ''"})
 def init():
     with db() as d:
         for sql in SCHEMA: d.run(sql)
@@ -90,7 +98,7 @@ def init():
             existing=d.cols(t)
             for col,typ in cols.items():
                 if col not in existing:d.run(f'ALTER TABLE {t} ADD COLUMN {col} {typ}')
-        for t,col in [('cases','owner_id'),('claims','case_id'),('tia_evidence','case_id'),('tia_analyses','case_id'),('messages','chat_id'),('knowledge_chunks','source_id'),('consents','case_id'),('sessions','user_id')]:
+        for t,col in [('cases','organization_id'),('users','organization_id'),('cases','owner_id'),('claims','case_id'),('tia_evidence','case_id'),('tia_analyses','case_id'),('messages','chat_id'),('knowledge_chunks','source_id'),('consents','case_id'),('sessions','user_id')]:
             d.run(f'CREATE INDEX IF NOT EXISTS idx_{t}_{col} ON {t}({col})')
         username=setting('ADMIN_USERNAME').strip().lower(); password=setting('ADMIN_PASSWORD')
         if username and password and not d.one('SELECT id FROM users WHERE username=?',(username,)):
