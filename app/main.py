@@ -15,7 +15,7 @@ async def lifespan(app):
     with S.db() as d:
         knowledge.seed(d);knowledge.seed_v3(d)
     yield
-app=FastAPI(title='HUGO LIE DETECTOR',version='4.1.0',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(title='HUGO LIE DETECTOR',version='4.1.2',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 @app.middleware('http')
 async def headers(request,call_next):
     try: length=int(request.headers.get('content-length','0'))
@@ -164,11 +164,18 @@ def mobile_releases():return mobile_updates.latest()
 @app.get('/health')
 def health():
     with S.db() as d:d.one('SELECT 1 AS ok')
-    return {'status':'ok','version':'4.1.0'}
-@app.get('/')
+    return {'status':'ok','version':'4.1.2'}
+@app.get('/about')
 def public_home():return FileResponse(ROOT/'static'/'public.html')
+@app.get('/')
 @app.get('/login')
 def home():return FileResponse(ROOT/'static'/'index.html')
+@app.get('/get-app')
+def get_app():
+    data=mobile_updates.latest()
+    item=data.get('android') if data.get('status')=='ok' else None
+    # A missing or unavailable release lands on the real availability section.
+    return RedirectResponse('/download/android' if item else '/about#download',status_code=303)
 @app.get('/download/{platform}')
 def download_app(platform:Literal['android','ios']):
     data=mobile_updates.latest()

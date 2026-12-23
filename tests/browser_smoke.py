@@ -28,6 +28,10 @@ with sync_playwright() as p:
  page.on('pageerror',lambda e:print('PAGE ERROR',e))
  page.route("**/api/mobile/releases",lambda route:route.fulfill(json={"status":"ok","android":None,"ios":None}))
  page.goto(base)
+ page.locator('#loginForm').wait_for()
+ assert page.locator('#loginPublicLink').get_attribute('href') == '/about'
+ assert page.locator('#loginDownload').get_attribute('href') == '/get-app'
+ page.locator('#loginPublicLink').click()
  page.locator('#download').wait_for()
  page.get_by_text("Mobile releases are not yet published. Use the web app.").wait_for()
  assert page.locator('#androidDownload').get_attribute('href') is None

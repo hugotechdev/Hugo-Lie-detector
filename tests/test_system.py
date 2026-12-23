@@ -62,8 +62,16 @@ class Integration(unittest.TestCase):
     self.assertIsNone(select_releases(repo,releases,'https://bad.example/')['ios'])
     releases[1]['assets'][0]['browser_download_url']='https://malicious.example/a.apk'
     self.assertEqual(select_releases(repo,releases)['android']['version'],'3.9.0')
-    with patch.dict(os.environ,{'HLD_GITHUB_REPO':''}):
+    with patch.dict(os.environ,{'HLD_GITHUB_REPO':'invalid-repo'}):
         self.assertEqual(self.c.get('/api/mobile/releases').json()['status'],'not_configured')
+    from app import mobile_updates as M
+    with patch.dict(os.environ,{'HLD_GITHUB_REPO':'','RAILWAY_GIT_REPO_OWNER':'','RAILWAY_GIT_REPO_NAME':''}), patch.object(M.urllib.request,'urlopen') as fetch:
+        M._cache.clear()
+        fetch.return_value.__enter__.return_value.read.return_value=b'[]'
+        self.assertEqual(M.latest()['status'],'ok')
+        self.assertIn('/repos/hugotechdev/Hugo-Lie-detector/releases',fetch.call_args.args[0].full_url)
+        M._cache.clear()
+
  def test_case_lifecycle_report_and_conflict(self):
     cid=self.new_case();a=self.claim(cid,'I left the office at 17:00');self.claim(cid,'I arrived home at 16:30')
     self.post(f'/cases/{cid}/claims/{a["id"]}/review',{'status':'supported','reason':'Synthetic document review'})
@@ -408,16 +416,21 @@ class Integration(unittest.TestCase):
         front=c.get('/')
         self.assertEqual(front.status_code,200)
         self.assertIn('Every answer.',front.text)
-        self.assertIn('/login?register=1',front.text)
-        self.assertNotIn('id="loginForm"',front.text)
+        self.assertIn('id="loginForm"',front.text)
+        self.assertIn('href="/about"',front.text)
+        self.assertIn('href="/get-app"',front.text)
+        self.assertIn('/login?register=1',c.get('/about').text)
+        self.assertNotIn('id="loginForm"',c.get('/about').text)
         self.assertIn('id="loginForm"',c.get('/login').text)
         self.assertEqual(c.get('/assets/public.css').status_code,200)
         self.assertEqual(c.get('/assets/public.js').status_code,200)
         self.assertEqual(c.get('/assets/../storage.py').status_code,404)
         with patch.object(mobile_updates,'latest',return_value={'status':'ok','android':None,'ios':None}):
             self.assertEqual(c.get('/download/android').status_code,404)
+            self.assertEqual(c.get('/get-app',follow_redirects=False).headers['location'],'/about#download')
         stable={'status':'ok','android':{'version':'4.1.0','url':'https://github.com/example/hugo/releases/download/v4.1.0/Hugo-Lie-Detector.apk'},'ios':{'version':'4.1.0','url':'https://apps.apple.com/app/id123'}}
         with patch.object(mobile_updates,'latest',return_value=stable):
+            self.assertEqual(c.get('/get-app',follow_redirects=False).headers['location'],'/download/android')
             for platform in ('android','ios'):
                 r=c.get('/download/'+platform,follow_redirects=False)
                 self.assertEqual(r.status_code,303);self.assertEqual(r.headers['location'],stable[platform]['url'])

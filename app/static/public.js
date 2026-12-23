@@ -35,3 +35,5 @@ async function checkReleases(){
  renderReleases();
 }
 translatePublic();checkReleases();
+// A page left open can discover newly published releases without a reload.
+if(typeof window!=='undefined' && typeof window.setInterval==='function'){window.setInterval(()=>{if(!document.hidden)checkReleases()},60000);window.addEventListener('focus',checkReleases);}

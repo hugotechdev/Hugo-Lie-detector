@@ -22,22 +22,27 @@ def select_releases(repo, releases, ios_url=""):
         version='.'.join(map(str,v)); tag=r['tag_name']
         assets={a.get('name'):a for a in r.get('assets',[]) if a.get('state')=='uploaded' and a.get('size',0)>0}
         apk=assets.get('Hugo-Lie-Detector.apk',{})
-        expected=f'https://github.com/{repo}/releases/download/{tag}/Hugo-Lie-Detector.apk'
-        if not result['android'] and apk.get('browser_download_url')==expected:
-            result['android']={'version':version,'url':expected}
+        url=apk.get('browser_download_url','')
+        prefix=f'https://github.com/{repo}/'
+        suffix=f'releases/download/{tag}/Hugo-Lie-Detector.apk'
+        if not result['android'] and url[:len(prefix)].lower()==prefix.lower() and url[len(prefix):]==suffix:
+            result['android']={'version':version,'url':prefix+suffix}
         if not result['ios'] and approved_ios_url(ios_url) and 'ios-approved.txt' in assets:
             result['ios']={'version':version,'url':ios_url}
     return result
 
 def latest():
-    repo=os.getenv('HLD_GITHUB_REPO','').strip() or (os.getenv('RAILWAY_GIT_REPO_OWNER','')+'/'+os.getenv('RAILWAY_GIT_REPO_NAME',''))
+    repo=os.getenv('HLD_GITHUB_REPO','').strip()
+    if not repo:
+        railway_repo=os.getenv('RAILWAY_GIT_REPO_OWNER','')+'/'+os.getenv('RAILWAY_GIT_REPO_NAME','')
+        repo=railway_repo if REPO.fullmatch(railway_repo) else 'hugotechdev/Hugo-Lie-detector'
     ios=os.getenv('HLD_IOS_STORE_URL','').strip()
     if not REPO.fullmatch(repo):return {'status':'not_configured','android':None,'ios':None}
     key=(repo,ios)
     with _lock:
         now=time.monotonic()
         stored=_cache.get(key)
-        if stored and now-stored[0]<300:return stored[1]
+        if stored and now-stored[0]<60:return stored[1]
         try:
             req=urllib.request.Request(f'https://api.github.com/repos/{repo}/releases?per_page=30',headers={'Accept':'application/vnd.github+json','User-Agent':'Hugo-Lie-Detector-Updates'})
             with urllib.request.urlopen(req,timeout=5) as response:
