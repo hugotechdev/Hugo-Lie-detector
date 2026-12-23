@@ -26,9 +26,21 @@ with sync_playwright() as p:
  b=p.chromium.launch(headless=True,executable_path=os.getenv('CHROMIUM_PATH'),args=['--no-sandbox','--disable-dev-shm-usage'])
  page=b.new_page(viewport={'width':1440,'height':900})
  page.on('pageerror',lambda e:print('PAGE ERROR',e))
+ page.route("**/api/mobile/releases",lambda route:route.fulfill(json={"status":"ok","android":None,"ios":None}))
  page.goto(base)
+ page.locator('#download').wait_for()
+ page.get_by_text("Mobile releases are not yet published. Use the web app.").wait_for()
+ assert page.locator('#androidDownload').get_attribute('href') is None
+ for width in (1440,390,320):
+  page.set_viewport_size({'width':width,'height':900})
+  assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1'), f'Public overflow at {width}px'
+ page.set_viewport_size({'width':1440,'height':900})
+ page.goto(base+"/login?register=1")
+ page.locator('#dialog').wait_for(state='visible')
+ page.locator('#closeDialog').click()
+ page.goto(base+"/login")
  page.locator('#loginForm').wait_for()
- assert page.locator('.auth-card').bounding_box()['width'] <= 450
+ assert page.locator('.auth-content').bounding_box()['width'] <= 460
  assert not page.locator('#otpDetails').evaluate('(e) => e.open')
  page.locator('#passwordToggle').click()
  assert page.locator('#loginPassword').get_attribute('type') == 'text'

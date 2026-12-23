@@ -6,21 +6,28 @@
     <meta name="theme-color" content="#0d162b">
     <meta name="description" content="Evidence-based analysis; not proof of lying or guilt.">
     <title>Hugo Lie Detector</title>
-    <link rel="manifest" href="/assets/manifest.webmanifest?v=4.0.0">
-    <link rel="icon" href="/assets/icon.png?v=4.0.0">
-    <link rel="apple-touch-icon" href="/assets/icon.png?v=4.0.0">
-    <link rel="stylesheet" href="/assets/style.css?v=4.0.0">
-    <script defer src="/assets/app.js?v=4.0.0">
+    <link rel="manifest" href="/assets/manifest.webmanifest?v=4.1.0">
+    <link rel="icon" href="/assets/icon.png?v=4.1.0">
+    <link rel="apple-touch-icon" href="/assets/icon.png?v=4.1.0">
+    <link rel="stylesheet" href="/assets/style.css?v=4.1.0">
+    <script defer src="/assets/app.js?v=4.1.0">
     </script>
   </head>
   <body>
     <div id="notifications" role="status" aria-live="polite">
     </div>
     <div id="login" class="auth-shell auth-compact" hidden>
-      <section class="auth-card" aria-labelledby="loginHeading">
+      <section class="auth-card auth-modern" aria-labelledby="loginHeading">
+        <aside class="auth-visual">
+          <div class="auth-visual-brand"><img src="/assets/icon.png" alt="" width="46" height="46"><span><strong>HUGO</strong><small>LIE DETECTOR</small></span></div>
+          <div class="auth-signal-art" aria-hidden="true"><div class="signal-orbit"><img src="/assets/icon-512.png" width="140" height="140" alt=""></div><div class="signal-bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
+          <div class="auth-visual-copy"><h2 id="loginVisualTitle">Evidence first.</h2><p id="loginVisualSub">Interviews, documents and AI-assisted review in one workspace.</p></div>
+          <a id="loginPublicLink" class="auth-back" href="/">← Public website</a>
+        </aside>
+        <div class="auth-content">
         <div class="auth-brand">
           <div class="brand large">
-            <span class="brand-icon-frame"><img class="brand-app-icon" src="/assets/icon.png?v=4.0.0" alt="" width="192" height="192"></span>
+            <span class="brand-icon-frame"><img class="brand-app-icon" src="/assets/icon.png?v=4.1.0" alt="" width="192" height="192"></span>
             <span class="brand-wordmark"><span class="brand-name">HUGO</span><span class="brand-product">LIE DETECTOR</span></span>
           </div>
           <button class="auth-language" id="loginLanguage" type="button" aria-label="Change language">English</button>
@@ -50,7 +57,9 @@
             <p id="loginError" class="auth-error" role="alert" hidden></p>
             <button class="primary wide" id="signIn">Ingia</button>
           </form>
-          <button id="registerLink" type="button" class="text-button">Create an account</button>
+          <div class="auth-register-row"><span id="loginNoAccount">New to Hugo Lie Detector?</span><button id="registerLink" type="button" class="text-button">Create an account</button></div>
+          <a id="loginMobilePublic" class="auth-back auth-mobile-back" href="/">← Public website</a>
+        </div>
         </div>
       </section>
     </div>
@@ -59,7 +68,7 @@
       <aside class="sidebar" id="sidebar">
         <div class="brand premium-brand">
           <span class="brand-icon-frame">
-            <img class="brand-app-icon" src="/assets/icon.png?v=4.0.0" alt="" width="192" height="192">
+            <img class="brand-app-icon" src="/assets/icon.png?v=4.1.0" alt="" width="192" height="192">
           </span>
           <span class="brand-wordmark">
             <span class="brand-name">HUGO</span>
@@ -83,7 +92,7 @@
         <header class="topbar">
           <div class="top-left">
             <button id="menu" class="icon-button mobile-menu" aria-label="Menu" aria-controls="sidebar" aria-expanded="false">☰</button>
-            <img class="mobile-brand-icon" src="/assets/icon.png?v=4.0.0" width="32" height="32" alt="">
+            <img class="mobile-brand-icon" src="/assets/icon.png?v=4.1.0" width="32" height="32" alt="">
             <div id="breadcrumb" class="breadcrumb">
             </div>
           </div>

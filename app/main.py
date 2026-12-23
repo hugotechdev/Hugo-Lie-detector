@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 from fastapi import FastAPI,Depends,HTTPException,Request,UploadFile,File,WebSocket
-from fastapi.responses import FileResponse,HTMLResponse,Response,JSONResponse
+from fastapi.responses import FileResponse,HTMLResponse,Response,JSONResponse,RedirectResponse
 from pydantic import BaseModel,Field,ConfigDict
 from . import enterprise as E
 from . import storage as S,brain,knowledge,media,acoustics,vision,live_transcription,mobile_updates,interview as copilot
@@ -15,7 +15,7 @@ async def lifespan(app):
     with S.db() as d:
         knowledge.seed(d);knowledge.seed_v3(d)
     yield
-app=FastAPI(title='HUGO LIE DETECTOR',version='4.0.0',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(title='HUGO LIE DETECTOR',version='4.1.0',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 @app.middleware('http')
 async def headers(request,call_next):
     try: length=int(request.headers.get('content-length','0'))
@@ -164,13 +164,20 @@ def mobile_releases():return mobile_updates.latest()
 @app.get('/health')
 def health():
     with S.db() as d:d.one('SELECT 1 AS ok')
-    return {'status':'ok','version':'4.0.0'}
+    return {'status':'ok','version':'4.1.0'}
 @app.get('/')
+def public_home():return FileResponse(ROOT/'static'/'public.html')
 @app.get('/login')
 def home():return FileResponse(ROOT/'static'/'index.html')
+@app.get('/download/{platform}')
+def download_app(platform:Literal['android','ios']):
+    data=mobile_updates.latest()
+    item=data.get(platform) if data.get('status')=='ok' else None
+    if not item:error(404,'App release not published or cannot be confirmed. Open the web app at /login.')
+    return RedirectResponse(item['url'],status_code=303)
 @app.get('/assets/{name}')
 def assets(name:str):
-    if name not in ('app.js','style.css','manifest.webmanifest','sw.js','icon.png','icon-512.png','live-pcm.js'):error(404,'Not found')
+    if name not in ('app.js','style.css','manifest.webmanifest','sw.js','icon.png','icon-512.png','live-pcm.js','public.css','public.js'):error(404,'Not found')
     return FileResponse(ROOT/'static'/name,headers={'Service-Worker-Allowed':'/'} if name=='sw.js' else {})
 @app.post('/api/auth/login')
 def login(b:Credentials,request:Request):

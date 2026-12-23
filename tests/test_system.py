@@ -402,4 +402,25 @@ class Integration(unittest.TestCase):
         self.assertEqual(r.status_code,200,r.text)
         self.assertEqual(c.get('/cases').status_code,401)
         self.assertEqual(c.post('/api/auth/login',json={'username':name,'password':pw}).status_code,401)
+ def test_public_home_login_download_routes(self):
+    from app import mobile_updates
+    with TestClient(app) as c:
+        front=c.get('/')
+        self.assertEqual(front.status_code,200)
+        self.assertIn('Every answer.',front.text)
+        self.assertIn('/login?register=1',front.text)
+        self.assertNotIn('id="loginForm"',front.text)
+        self.assertIn('id="loginForm"',c.get('/login').text)
+        self.assertEqual(c.get('/assets/public.css').status_code,200)
+        self.assertEqual(c.get('/assets/public.js').status_code,200)
+        self.assertEqual(c.get('/assets/../storage.py').status_code,404)
+        with patch.object(mobile_updates,'latest',return_value={'status':'ok','android':None,'ios':None}):
+            self.assertEqual(c.get('/download/android').status_code,404)
+        stable={'status':'ok','android':{'version':'4.1.0','url':'https://github.com/example/hugo/releases/download/v4.1.0/Hugo-Lie-Detector.apk'},'ios':{'version':'4.1.0','url':'https://apps.apple.com/app/id123'}}
+        with patch.object(mobile_updates,'latest',return_value=stable):
+            for platform in ('android','ios'):
+                r=c.get('/download/'+platform,follow_redirects=False)
+                self.assertEqual(r.status_code,303);self.assertEqual(r.headers['location'],stable[platform]['url'])
+        with patch.object(mobile_updates,'latest',return_value={'status':'unavailable','android':None,'ios':None}):
+            self.assertEqual(c.get('/download/ios').status_code,404)
 if __name__=='__main__':unittest.main()

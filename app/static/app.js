@@ -1,8 +1,9 @@
 'use strict';
 const $=id=>document.getElementById(id);
+let registrationOpened=false;
 let auth=null,csrf='',lang=localStorage.getItem('tia-language')||'sw',screen='dashboard',selected=null,cases=[],activeChat=null,activeInterview=null,activeResult=null,preferredFocus='all',renderVersion=0,recorder=null,stream=null,recorded=null;
 const L=(en,sw)=>lang==='sw'?sw:en;
-const WEB_VERSION='4.0.0';
+const WEB_VERSION='4.1.0';
 let webUpdateVersion=null, versionCheckRunning=false;
 function newerWebVersion(next,current){
  const valid=v=>typeof v==='string'&&/^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(v);
@@ -79,9 +80,9 @@ function selectCase(){const s=el('select','case-select');s.setAttribute('aria-la
 function needCase(){return panel(L('Select a case','Chagua kesi'),empty(L('Choose an investigation or create a new one.','Chagua uchunguzi au anzisha kesi mpya.')),writeBtn(L('New case','Kesi mpya'),newCase,'primary'))}
 function readonly(){return auth?.role==='viewer'}
 function writeBtn(text,fn,cls='outline'){return readonly()?null:btn(text,fn,cls)}
-function showLogin(){stopRecording();if('speechSynthesis' in window)speechSynthesis.cancel();auth=null;csrf='';selected=null;activeResult=null;activeChat=null;activeInterview=null;cases=[];renderVersion++;$('login').hidden=false;$('workspace').hidden=true;$('view').replaceChildren();$('loginForm').reset();$('loginError').hidden=true;$('otpDetails').open=false;passwordVisibility(false);drawer(false);closeModal();translateLogin()}
+function showLogin(){stopRecording();if('speechSynthesis' in window)speechSynthesis.cancel();auth=null;csrf='';selected=null;activeResult=null;activeChat=null;activeInterview=null;cases=[];renderVersion++;$('login').hidden=false;$('workspace').hidden=true;$('view').replaceChildren();$('loginForm').reset();$('loginError').hidden=true;$('otpDetails').open=false;passwordVisibility(false);drawer(false);closeModal();translateLogin();if(!registrationOpened&&window.location?.search==='?register=1'){registrationOpened=true;registration()}}
 function passwordVisibility(show=false){$('loginPassword').type=show?'text':'password';$('passwordToggle').textContent=show?L('Hide','Ficha'):L('Show','Onyesha');$('passwordToggle').setAttribute('aria-pressed',String(show))}
-function translateLogin(){$('registerLink').textContent=L('Create an account','Jisajili');document.documentElement.lang=lang;$('loginHeading').textContent=L('Sign in','Ingia');$('loginSub').textContent=L('Access your private workspace.','Fungua akaunti yako.');$('userLabel').textContent=L('Username','Jina la mtumiaji');$('passLabel').textContent=L('Password','Nenosiri');$('otpSummary').textContent=L('Authenticator code (if enabled)','Namba ya uthibitishaji (ikiwa imewashwa)');$('otpLabel').textContent=L('6-digit authenticator code','Namba 6 za authenticator');$('signIn').textContent=L('Sign in','Ingia');$('loginLanguage').textContent=lang==='sw'?'English':'Kiswahili';$('loginLanguage').setAttribute('aria-label',L('Switch to Kiswahili','Badili lugha kuwa English'));passwordVisibility($('loginPassword').type==='text')}
+function translateLogin(){$('loginVisualTitle').textContent=L('Evidence first.','Ushahidi kwanza.');$('loginVisualSub').textContent=L('Interviews, documents and AI-assisted review in one workspace.','Mahojiano, nyaraka na uhakiki unaosaidiwa na AI.');$('loginPublicLink').textContent=L('← Public website','← Tovuti ya umma');$('loginMobilePublic').textContent=L('← Public website','← Tovuti ya umma');$('loginNoAccount').textContent=L('New here?','Mgeni hapa?');$('registerLink').textContent=L('Create an account','Jisajili');document.documentElement.lang=lang;$('loginHeading').textContent=L('Sign in','Ingia');$('loginSub').textContent=L('Access your private workspace.','Fungua akaunti yako.');$('userLabel').textContent=L('Username','Jina la mtumiaji');$('passLabel').textContent=L('Password','Nenosiri');$('otpSummary').textContent=L('Authenticator code (if enabled)','Namba ya uthibitishaji (ikiwa imewashwa)');$('otpLabel').textContent=L('6-digit authenticator code','Namba 6 za authenticator');$('signIn').textContent=L('Sign in','Ingia');$('loginLanguage').textContent=lang==='sw'?'English':'Kiswahili';$('loginLanguage').setAttribute('aria-label',L('Switch to Kiswahili','Badili lugha kuwa English'));passwordVisibility($('loginPassword').type==='text')}
 function drawer(open){if(open)$('sidebar').classList.add('open');else $('sidebar').classList.remove('open');$('drawerScrim').hidden=!open;$('menu').setAttribute('aria-expanded',String(open));$('bottomMenu')?.setAttribute('aria-expanded',String(open))}
 function toggleDrawer(){drawer($('drawerScrim').hidden)}
 async function start(){auth=await api('/api/auth/me');csrf=auth.csrf;lang=auth.language||lang;localStorage.setItem('tia-language',lang);$('login').hidden=true;$('workspace').hidden=false;$('userName').textContent=auth.username;$('userAvatar').textContent=Array.from(auth.username.trim()).slice(0,2).join('').toUpperCase();$('topUser').textContent=auth.username.toUpperCase();$('userRole').textContent=auth.org_role||auth.role;await refreshCases();screen='dashboard';render()}
@@ -329,7 +330,7 @@ function liveTranscriptionPanel(cid,i,c,answerForm){
    if(session.closed||liveSession!==session){if(!shared)session.mic.getTracks().forEach(t=>t.stop());return}
    session.context=new AudioContext();
    await session.context.resume();
-   await session.context.audioWorklet.addModule('/assets/live-pcm.js?v=4.0.0');
+   await session.context.audioWorklet.addModule('/assets/live-pcm.js?v=4.1.0');
    if(session.closed)return;
    const url=new URL('/cases/'+encodeURIComponent(cid)+'/interviews/'+encodeURIComponent(i)+'/live-transcription',location.href);
    url.protocol=location.protocol==='https:'?'wss:':'ws:';

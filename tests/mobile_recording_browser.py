@@ -5,7 +5,7 @@ base=os.getenv('TIA_TEST_URL','http://127.0.0.1:8765')
 with sync_playwright() as p:
     b=p.chromium.launch(headless=True,args=['--no-sandbox','--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream'])
     page=b.new_page(viewport={'width':390,'height':844},is_mobile=True,has_touch=True,permissions=['microphone','camera'])
-    page.goto(base)
+    page.goto(base+"/login")
     page.locator('#loginForm input[name=username]').fill('hugotech')
     page.locator('#loginForm input[name=password]').fill('demo-local-test-password')
     page.locator('#signIn').click()

@@ -55,7 +55,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       error = 'Build configuration missing: set the HTTPS Railway URL.';
       return;
     }
-    home = uri;
+    home = uri.resolve('/login');
     controller = WebViewController(onPermissionRequest: handlePermission)
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(const Color(0xff0b1222))
@@ -69,7 +69,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
           return NavigationDecision.navigate;
         },
       ))
-      ..loadRequest(uri);
+      ..loadRequest(home!);
     final platform = controller?.platform;
     if (platform is AndroidWebViewController) {
       platform.setOnShowFileSelector(selectDocuments);
