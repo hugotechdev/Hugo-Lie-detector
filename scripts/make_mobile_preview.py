@@ -5,6 +5,9 @@ root=Path(__file__).resolve().parents[1];static=root/'app/static'
 css=(static/'style.css').read_text()
 # Retain actual app styles, remove the old unused decorative background images from preview.
 css=re.sub(r'url\("data:image/[^"]+"\)', 'none', css)
+if len(sys.argv)>2:
+    photo=base64.b64encode(Path(sys.argv[2]).read_bytes()).decode()
+    css+='\n.demo-camera{background-image:url("data:image/png;base64,'+photo+'");background-size:100% auto;background-position:center 14%;background-repeat:no-repeat}'
 app=(static/'app.js').read_text().replace('localStorage','demoStorage')
 app=app.replace("if('serviceWorker'in navigator)navigator.serviceWorker.register('/assets/sw.js',{scope:'/'}).catch(()=>{});","")
 # simulation replaces only external effects; same home, setup, consent & studio rendering.
@@ -25,6 +28,14 @@ app=app[:a]+'''function liveTranscriptionPanel(cid,i,c,answerForm){
  if(!c.media||!c.external_ai||readonly())return null;
  const feed=box('stack');
  return panel(L('Live Streaming Transcription','Maandishi ya moja kwa moja'),muted(L('Simulated transcription; no AI connection.','Mfano wa maandishi, hakuna muunganisho wa AI.')),btn(L('Start live transcription','Anza maandishi live'),()=>{feed.replaceChildren(p(L('I checked the inventory at nine in the morning.','Nilikagua bidhaa saa tatu asubuhi.')),btn(L('Use as answer draft','Tumia kama rasimu ya jibu'),()=>{answerForm.querySelector('textarea[name="answer"]').value=L('I checked the inventory at nine in the morning.','Nilikagua bidhaa saa tatu asubuhi.');answerForm.querySelector('textarea[name="answer"]').focus()}))},'primary'),feed);
+}
+let studioActive=null;
+function focusedStudio(cid,detail,c,answerForm,drawSuggestions,drawTurns,drawClips,suggestions){
+ const status=muted(L('Ready · demonstration','Tayari · mfano')),caption=p(''),report=box('stack');
+ const wave=el('div','studio-wave');wave.textContent='▁▂▃▅▂▆▃▁▂▄▆▂▅▃▁▃▆▃▁▂▅▇▃▂▁';
+ const start=btn(L('Start interview','Anza mahojiano'),()=>{status.textContent='● REC · demo';caption.textContent=L('I checked the inventory at nine.','Nilikagua bidhaa saa tatu.');},'primary');
+ const end=btn(L('End interview','Maliza'),()=>{status.textContent=L('Ended · demo','Imemalizika · mfano');report.replaceChildren(h('h2',L('Interview analysis report','Ripoti ya mahojiano')),muted(L('Sample transcript; no actual recording or analysis.','Mfano wa maandishi; hakuna rekodi halisi.')))},'danger');
+ return box('studio-v5',box('studio-main',detail.mode==='video'?box('studio-video demo-camera',box('studio-camera-label',status)):box('studio-audio-hero',glyph(detail.mode),status),box('studio-transcript',h('span','LIVE TRANSCRIPT · DEMO'),caption),box('studio-wave-box',h('strong','Voice signal'),wave),muted(L('No microphone or camera is accessed in this demo.','Mfano huu hautumii maikrofoni wala kamera.')),box('studio-controls',start,end)),box('studio-side',h('h3','NEXT QUESTION'),p(suggestions.suggestions[0]?.question),fold('Review answer',answerForm),report));
 }
 '''+app[b:]
 # restrict mock demo navigation to supported pages, while keeping original mobile layout

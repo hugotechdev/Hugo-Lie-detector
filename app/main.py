@@ -15,7 +15,7 @@ async def lifespan(app):
     with S.db() as d:
         knowledge.seed(d);knowledge.seed_v3(d)
     yield
-app=FastAPI(title='HUGO LIE DETECTOR',version='4.1.2',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
+app=FastAPI(title='HUGO LIE DETECTOR',version='5.0.0',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 @app.middleware('http')
 async def headers(request,call_next):
     try: length=int(request.headers.get('content-length','0'))
@@ -164,7 +164,7 @@ def mobile_releases():return mobile_updates.latest()
 @app.get('/health')
 def health():
     with S.db() as d:d.one('SELECT 1 AS ok')
-    return {'status':'ok','version':'4.1.2'}
+    return {'status':'ok','version':'5.0.0'}
 @app.get('/about')
 def public_home():return FileResponse(ROOT/'static'/'public.html')
 @app.get('/')
@@ -473,6 +473,115 @@ def turn(cid:str,i:str,b:TurnIn,u=Depends(writer)):
     with S.db() as d:
         inv=get_interview(d,cid,i,u);c=add_claim(d,cid,ClaimIn(text=b.answer,source=('Interview: '+inv['title']+' / '+b.question)[:300],speaker=b.speaker,event_date=b.event_date))
         j=S.uid();d.run('INSERT INTO turns(id,interview_id,question,answer,claim_id,created_at) VALUES(?,?,?,?,?,?)',(j,i,b.question,b.answer,c['id'],S.now()));audit(d,u,'interview_turn',j);return {'id':j,'claim_id':c['id']}
+class StudioEvent(Model):
+    id:str=Field(pattern=r'^[a-zA-Z0-9-]{16,80}$')
+    kind:Literal['draft','mark','clip','signal_sample']
+    at_seconds:float=Field(ge=0,le=86400,allow_inf_nan=False)
+    text:str=Field(default='',max_length=5000)
+    evidence_id:str=Field(default='',max_length=80)
+    measurements:dict[str,float]=Field(default_factory=dict,max_length=8)
+
+@app.post('/cases/{cid}/interviews/{i}/studio-events')
+def studio_event(cid:str,i:str,b:StudioEvent,u=Depends(writer)):
+    limit('studio-event:'+u['id'],1200,3600)
+    allowed={'dbfs','periodic_hz','frame_change','lip_open_ratio','eye_open_ratio','head_displacement','pose_displacement'}
+    import math
+    if any(k not in allowed or not math.isfinite(v) or abs(v)>1000 for k,v in b.measurements.items()):error(422,'Invalid measurement')
+    if b.kind=='clip' and not b.evidence_id:error(422,'Recording reference required')
+    if b.kind!='clip' and b.evidence_id:error(422,'Recording reference only for clip')
+    if b.kind!='signal_sample' and b.measurements:error(422,'Measurements only for signal samples')
+    with S.db() as d:
+        get_interview(d,cid,i,u)
+        if not consent(d,cid,'media'):error(403,'Recording consent required')
+        if b.kind=='draft' and not consent(d,cid,'external_ai'):error(403,'External AI consent required')
+        if b.evidence_id and not d.one('SELECT evidence_id FROM interview_media WHERE interview_id=? AND evidence_id=?',(i,b.evidence_id)):error(422,'Recording not linked to interview')
+        existing=d.one('SELECT interview_id FROM studio_events WHERE id=?',(b.id,))
+        if existing:
+            if existing['interview_id']!=i:error(409,'Event identifier conflict')
+            return {'id':b.id}
+        d.run('INSERT INTO studio_events(id,interview_id,kind,at_seconds,payload,created_at) VALUES(?,?,?,?,?,?)',(b.id,i,b.kind,b.at_seconds,S.encrypt(json.dumps({'text':b.text,'evidence_id':b.evidence_id,'measurements':b.measurements})),S.now()))
+        return {'id':b.id}
+
+@app.get('/cases/{cid}/interviews/{i}/studio-report')
+def studio_report(cid:str,i:str,u=Depends(user)):
+    with S.db() as d:
+        inv=get_interview(d,cid,i,u)
+        turns=d.all('SELECT * FROM turns WHERE interview_id=? ORDER BY created_at,id',(i,))
+        all_claims=d.all('SELECT * FROM claims WHERE case_id=? ORDER BY created_at,id',(cid,))
+        ids={t['claim_id'] for t in turns}
+        own=[c for c in all_claims if c['id'] in ids]
+        conflicts=[x for x in brain.candidates(all_claims)[1] if ids.intersection(x['claim_ids'])]
+        relevant=ids.union(*(set(x['claim_ids']) for x in conflicts))
+        events=d.all('SELECT id,kind,at_seconds,payload,created_at FROM studio_events WHERE interview_id=? ORDER BY created_at,id LIMIT 5000',(i,))
+        for e in events:e.update(json.loads(S.decrypt(e.pop('payload'))))
+        recordings=d.all('SELECT e.id,e.filename,e.mime,e.created_at,m.recording_role FROM interview_media m JOIN tia_evidence e ON e.id=m.evidence_id WHERE m.interview_id=? ORDER BY e.created_at',(i,))
+        evidence=d.all('SELECT id,filename,status FROM tia_evidence WHERE case_id=? ORDER BY created_at',(cid,))
+        source_matches=[]
+        # Exact normalized phrase matches are retrieval hints, not verification.
+        for e in d.all('SELECT id,filename,content,status FROM tia_evidence WHERE case_id=? ORDER BY created_at LIMIT 100',(cid,)):
+            content=brain.normalize(S.decrypt(e['content'])[:100000])
+            for claim in own:
+                phrase=brain.normalize(claim['text'])
+                if len(phrase)>=20 and phrase in content:
+                    source_matches.append({'claim_id':claim['id'],'evidence_id':e['id'],'filename':e['filename'],'status':e['status']})
+        return {'source_matches':source_matches[:100],'interview':inv,'turns':turns,'claims':[c for c in all_claims if c['id'] in relevant],'counts':{'supported':sum(c['review_status']=='supported' for c in own),'contradicted':sum(c['review_status']=='contradicted' for c in own),'unverified':sum(c['review_status']=='unverified' for c in own),'potential_conflicts':len(conflicts)},'conflicts':conflicts,'events':events,'recordings':recordings,'evidence':evidence,'notice':'Drafts and measurements are not evidence of deception; review original records and context.'}
+
+@app.get('/cases/{cid}/interviews/{i}/studio-report.docx')
+def studio_docx(cid:str,i:str,u=Depends(user)):
+    import io
+    from docx import Document
+    r=studio_report(cid,i,u);doc=Document()
+    doc.add_heading('HUGO LIE DETECTOR — Interview report',0)
+    doc.add_paragraph(r['interview']['title']);doc.add_paragraph(r['interview'].get('objective',''))
+    doc.add_paragraph(r['notice'])
+    doc.add_heading('Summary',1)
+    for k,v in r['counts'].items():doc.add_paragraph(f"{k.replace('_',' ').title()}: {v}")
+    doc.add_heading('Potential conflicts — review required',1)
+    lookup={x['id']:x['text'] for x in r['claims']}
+    for x in r['conflicts']:
+        doc.add_paragraph(x['finding'])
+        for k in x['claim_ids']:doc.add_paragraph(lookup.get(k,k))
+        doc.add_paragraph(x['question'])
+    doc.add_heading('Reviewed questions and answers',1)
+    for t in r['turns']:doc.add_paragraph(t['question']);doc.add_paragraph(t['answer'])
+    doc.add_heading('Unreviewed transcript and marked moments',1)
+    for e in r['events']:
+        if e['kind'] in ('draft','mark'):doc.add_paragraph(f"{e['at_seconds']:.1f}s — {e['kind']}: {e['text']}")
+    doc.add_heading('Recorded measurements (not deception measures)',1)
+    for e in r['events']:
+        if e['kind']=='signal_sample':doc.add_paragraph(f"{e['at_seconds']:.1f}s — {json.dumps(e['measurements'])}")
+    doc.add_heading('Recordings and source documents',1)
+    for e in r['evidence']:doc.add_paragraph(e['filename']+' — '+e['status']+' — '+e['id'])
+    output=io.BytesIO();doc.save(output)
+    return Response(output.getvalue(),media_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document',headers={'Content-Disposition':f'attachment; filename="interview-{i}.docx"'})
+
+@app.post('/cases/{cid}/interviews/{i}/visual-frame')
+async def studio_frame(cid:str,i:str,file:UploadFile=File(...),u=Depends(writer)):
+    limit('studio-frame:'+u['id'],1200,3600)
+    with S.db() as d:
+        inv=get_interview(d,cid,i,u)
+        if inv.get('mode')!='video' or not consent(d,cid,'media'):error(403,'Video permission required')
+    data=await file.read(300001)
+    if len(data)>300000:error(413,'Frame too large')
+    if not (vision.model_status()['face_landmarks'] or vision.model_status()['pose_landmarks']):error(503,'Visual models not configured')
+    try:return await asyncio.to_thread(vision.live_geometry,data)
+    except Exception:error(422,'Visual frame could not be processed')
+
+class DraftQuestion(Model):
+    text:str=Field(min_length=1,max_length=5000)
+    language:Literal['sw','en']='sw'
+@app.post('/cases/{cid}/interviews/{i}/draft-questions')
+def draft_questions(cid:str,i:str,b:DraftQuestion,u=Depends(writer)):
+    limit('draft-questions:'+u['id'],600,3600)
+    with S.db() as d:
+        inv=get_interview(d,cid,i,u)
+        if not consent(d,cid,'media') or not consent(d,cid,'external_ai'):error(403,'Consent required')
+        turns=d.all('SELECT * FROM turns WHERE interview_id=? ORDER BY created_at,id',(i,))
+        claims=d.all('SELECT * FROM claims WHERE case_id=? ORDER BY created_at,id',(cid,))
+        # Draft text is an unreviewed prompt, never inserted as a claim.
+        draft={'id':'draft','claim_id':'draft','question':'','answer':b.text}
+        return copilot.suggestions(inv,turns+[draft],claims,b.language)
+
 @app.get('/cases/{cid}/interviews/{i}/suggestions')
 def interview_suggestions(cid:str,i:str,language:Literal['sw','en']='sw',u=Depends(user)):
     with S.db() as d:

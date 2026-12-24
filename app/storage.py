@@ -75,6 +75,7 @@ SCHEMA=[
 """CREATE TABLE IF NOT EXISTS knowledge_versions(id TEXT PRIMARY KEY,source_id TEXT NOT NULL REFERENCES knowledge_sources(id) ON DELETE CASCADE,version INTEGER NOT NULL,snapshot TEXT NOT NULL,created_at TEXT NOT NULL)""",
 """CREATE TABLE IF NOT EXISTS knowledge_chunks(id TEXT PRIMARY KEY,source_id TEXT NOT NULL REFERENCES knowledge_sources(id) ON DELETE CASCADE,ordinal INTEGER NOT NULL,content TEXT NOT NULL)""",
 """CREATE TABLE IF NOT EXISTS evaluation_runs(id TEXT PRIMARY KEY,actor TEXT NOT NULL,result TEXT NOT NULL,created_at TEXT NOT NULL)""",
+"""CREATE TABLE IF NOT EXISTS studio_events(id TEXT PRIMARY KEY,interview_id TEXT NOT NULL REFERENCES interviews(id) ON DELETE CASCADE,kind TEXT NOT NULL,at_seconds REAL NOT NULL,payload TEXT NOT NULL,created_at TEXT NOT NULL)""",
 """CREATE TABLE IF NOT EXISTS interview_media(evidence_id TEXT PRIMARY KEY REFERENCES tia_evidence(id) ON DELETE CASCADE,interview_id TEXT NOT NULL REFERENCES interviews(id) ON DELETE CASCADE,recording_role TEXT NOT NULL DEFAULT 'answer')""",
 """CREATE TABLE IF NOT EXISTS media_observations(id TEXT PRIMARY KEY,evidence_id TEXT NOT NULL REFERENCES tia_evidence(id) ON DELETE CASCADE,kind TEXT NOT NULL,result TEXT NOT NULL,created_at TEXT NOT NULL)""",
 """CREATE TABLE IF NOT EXISTS app_settings(k TEXT PRIMARY KEY,v TEXT NOT NULL)""",

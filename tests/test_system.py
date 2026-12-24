@@ -47,6 +47,30 @@ class Integration(unittest.TestCase):
     self.post('/api/interviews/quick',{**data,'case_id':'not-owned'},404)
     self.assertEqual(self.c.patch('/cases/'+cid,json={'title':'Closed','state':'closed'},headers=self.h).status_code,200)
     self.post('/api/interviews/quick',{**data,'case_id':cid},409)
+ def test_studio_timeline_and_report(self):
+    cid=self.new_case()
+    inv=self.post('/cases/'+cid+'/interviews',{'title':'Fictional studio','mode':'video'},201)
+    base='/cases/'+cid+'/interviews/'+inv['id']
+    event={'id':'event-demo-00000001','kind':'mark','at_seconds':2.5,'text':'Example marker'}
+    self.post(base+'/studio-events',event,403)
+    self.consent(cid,'media')
+    self.post(base+'/studio-events',event)
+    self.post(base+'/studio-events',event)
+    self.post(base+'/studio-events',{'id':'event-demo-00000002','kind':'draft','at_seconds':3,'text':'Draft text'},403)
+    self.consent(cid,'external_ai')
+    self.post(base+'/studio-events',{'id':'event-demo-00000002','kind':'draft','at_seconds':3,'text':'Draft text'})
+    self.post(base+'/studio-events',{'id':'event-demo-00000003','kind':'signal_sample','at_seconds':4,'measurements':{'dbfs':-25}})
+    self.post(base+'/studio-events',{'id':'event-demo-00000004','kind':'signal_sample','at_seconds':4,'measurements':{'lie_probability':80}},422)
+    self.post(base+'/draft-questions',{'text':'I do not remember','language':'en'})
+    r=self.c.get(base+'/studio-report').json()
+    self.assertEqual(len(r['events']),3)
+    self.assertEqual(r['turns'],[])
+    self.assertEqual(r['counts']['supported'],0)
+    self.assertEqual(self.c.get(base+'/studio-report.docx').status_code,200)
+    with S.db() as d:self.assertTrue(d.one('SELECT payload FROM studio_events WHERE id=?',(event['id'],))['payload'].startswith('enc:'))
+    self.assertEqual(self.c.get('/cases/'+cid+'/interviews/not-found/studio-report').status_code,404)
+    with patch('app.vision.model_status',return_value={'face_landmarks':False,'pose_landmarks':False}):
+        self.assertEqual(self.c.post(base+'/visual-frame',files={'file':('frame.jpg',b'fixture')},headers=self.h).status_code,503)
  def test_release_discovery(self):
     from app.mobile_updates import select_releases
     repo='example/hugo'

@@ -23,6 +23,6 @@ const context=vm.createContext({document,Node,Response,FormData,URL,navigator:{}
 script+='\n globalThis.fetch=window.fetch;globalThis.verify=async()=>{auth=demoUser;csrf=auth.csrf;lang="en";await refreshCases();await render();if(!$("#view".slice(1)).textContent.includes("Record audio"))throw Error("Home not rendered");const r=await api("/api/interviews/quick","POST",{title:"Preview fixture",objective:"Clarify inventory",context:"Demo",mode:"audio",case_id:null});await refreshCases();selected=r.case_id;activeInterview=r.id;screen="interviews";await render();let view=$("view").textContent;if(!view.includes("Record consent"))throw Error("Consent not shown");await api("/cases/"+selected+"/consents","POST",{scope:"media",granted:true,statement:"Demo consent"});await api("/cases/"+selected+"/consents","POST",{scope:"external_ai",granted:true,statement:"Demo consent"});await render();return $("view").textContent;};';
 vm.runInContext(script,context);
 const view=await context.verify();
-assert.ok(view.includes('Record interview')&&view.includes('Start audio')&&view.includes('Start live transcription'));
+assert.ok(view.includes('Start interview')&&view.includes('Voice signal')&&view.includes('NEXT QUESTION'));
 assert.ok(view.includes('No microphone or camera is accessed'));
 console.log('Offline preview DOM: home, quick interview, consent, audio controls and simulated live transcription passed.');
