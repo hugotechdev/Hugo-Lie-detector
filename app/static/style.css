@@ -1180,21 +1180,6 @@ textarea {
   width: 19px;
   height: 19px;
 }
-.session-context {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 10px;
-}
-.session-context h1 {
-  font-size: 25px;
-  overflow-wrap: anywhere;
-}
-.session-context .text-button {
-  align-self: flex-start;
-  padding: 0;
-  min-height: 32px;
-}
 .focus-fold {
   border: 1px solid var(--line);
   background: var(--surface);
@@ -1284,9 +1269,6 @@ textarea {
   }
   .bottom-nav .nav-icon {
     font-size: 22px;
-  }
-  .session-context h1 {
-    font-size: 23px;
   }
   .panel h2 {
     font-size: 17px;
@@ -1653,10 +1635,6 @@ textarea {
 }
 .focus-fold > summary {
   font-weight: 650;
-}
-.session-context {
-  border-bottom: 1px solid var(--line);
-  padding-bottom: 14px;
 }
 dialog {
   border-radius: 16px;
@@ -2628,7 +2606,8 @@ dialog {
   button,
   .studio-v5 > .studio-main,
   .studio-v5 > .studio-side,
-  .session-context,
+  .step-next,
+  .steps,
   .focus-fold:not(.studio-report .focus-fold) {
     display: none !important;
   }
@@ -2659,33 +2638,12 @@ dialog {
   }
 }
 /* 5.1 focused interview: camera and audio stay together; details on demand. */
-.session-setup,
-.session-extra {
+.session-setup {
   display: grid;
-  gap: 8px;
   min-width: 0;
-}
-.session-setup .session-context {
-  padding: 0 0 8px;
-  border-bottom: 1px solid var(--line);
-  margin: 0;
-}
-.session-setup .session-context h1 {
-  font-size: clamp(18px, 3vw, 25px);
-  margin: 2px 0;
-}
-.session-setup .session-context .muted {
-  margin: 0;
-  font-size: 12px;
-}
-@media (max-width: 760px) {
-  .studio-report-slot {
-    grid-row: 11;
-  }
 }
 @media print {
   .studio-session > .session-setup,
-  .studio-session > .session-extra,
   .studio-main,
   .studio-side {
     display: none !important;
@@ -2960,12 +2918,6 @@ dialog {
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
 }
-.studio-title {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 500;
-  color: var(--muted);
-}
 .studio-v5[data-state='recording'] .studio-stage {
   border-color: #e5484d;
 }
@@ -3027,15 +2979,6 @@ dialog {
   right: 10px;
   bottom: 8px;
   color: #dfe8f4;
-}
-.studio-camera-tools {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-}
-.studio-camera-tools > p:empty {
-  display: none;
 }
 .studio-quality {
   min-height: 1.5em;
@@ -3120,7 +3063,7 @@ dialog {
   grid-column: 1/-1;
 }
 .studio-recording .session-setup,
-.studio-recording .session-extra,
+.studio-recording .steps,
 .studio-recording .people-panel,
 .studio-recording .conversation {
   display: none;
@@ -3207,7 +3150,6 @@ dialog {
 .with-camera[data-state='paused'] .studio-head {
   display: none;
 }
-.studio-recording .studio-title,
 .studio-recording .studio-video > .muted {
   display: none;
 }
@@ -3372,21 +3314,143 @@ dialog {
   display: none;
 }
 
+/* The interview page: one step at a time */
+.session-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.session-bar .text-button {
+  padding-inline: 0;
+  min-height: 40px;
+}
+.session-setup {
+  gap: 2px;
+}
+.session-setup h1 {
+  margin: 0;
+  font-size: 22px;
+  overflow-wrap: anywhere;
+}
+.session-setup > .muted {
+  margin: 0;
+  font-size: 13px;
+}
+.step-pages {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+.steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-bottom: 1px solid var(--line);
+}
+.steps .step {
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 8px 2px 10px;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.step-number {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  font-size: 13px;
+}
+.steps .step[aria-current='step'] {
+  color: var(--ink);
+  border-bottom-color: #6f68dc;
+}
+.step[aria-current='step'] .step-number {
+  border-color: #6f68dc;
+  background: #6f68dc;
+  color: #fff;
+}
+.steps .step:disabled {
+  opacity: 0.45;
+}
+.step-body {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.step-next[hidden],
+.studio-done[hidden],
+.step-body[hidden] {
+  display: none;
+}
+.step-next {
+  position: sticky;
+  bottom: 0;
+  z-index: 6;
+  padding: 10px 0;
+  background: var(--bg);
+}
+#view .step-next > .muted {
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+#view .step-next button {
+  font-size: 15px;
+  width: 100%;
+  max-width: none;
+  min-height: 54px;
+}
+.studio-v5[data-state='ready'] .studio-head,
+.studio-v5[data-state='ended'] .studio-head,
+.studio-v5[data-state='ready'] .studio-next,
+.studio-v5[data-state='ready'] .studio-words {
+  display: none;
+}
+.studio-v5 .studio-video .studio-flip {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  min-height: 44px;
+  border-color: rgba(255, 255, 255, 0.4);
+  background: rgba(8, 12, 24, 0.85);
+  color: #fff;
+}
+@media (max-width: 760px) {
+  .step-next {
+    bottom: 62px;
+  }
+}
+@media (min-width: 761px) {
+  #view .step-next button {
+    width: auto;
+    min-width: 260px;
+  }
+}
+
 /* Participants and conversation */
 .people {
   display: grid;
 }
 .person {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 8px 14px;
+  gap: 8px;
   padding: 10px 0;
   border-bottom: 1px solid var(--line);
 }
 .person-name {
   display: grid;
-  flex: 1 1 150px;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .people > .row:last-child {
   padding-top: 12px;
@@ -3527,5 +3591,13 @@ dialog {
   }
   .said {
     width: 92%;
+  }
+}
+@media (max-width: 760px) {
+  #view .studio-controls button {
+    min-width: 0;
+    padding-inline: 8px;
+    font-size: 14px;
+    white-space: nowrap;
   }
 }

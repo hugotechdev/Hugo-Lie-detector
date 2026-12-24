@@ -1,4 +1,9 @@
-# HUGO Interview Intelligence 5.4.0
+# HUGO Interview Intelligence 5.4.1
+
+- Ukurasa wa mahojiano umegawanywa kwa hatua nne: Andaa, Rekodi, Mazungumzo, Ripoti.
+- Hakuna APK mpya. App ya 5.4.0 inapata muonekano huu yenyewe.
+
+# 5.4.0
 
 Toleo hili lina kila kitu cha 5.3.0. Kama hukupakia 5.3.0, pakia hili moja kwa moja.
 

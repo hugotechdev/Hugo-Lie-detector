@@ -130,13 +130,27 @@ function participantsPanel(path, detail, cap, onChange) {
   const nameForm = (title, person, send) =>
     modal(
       title,
-      form(
-        [field('name', L('Name', 'Jina'), 'text', { required: true, max: 100, value: person?.name || '' })],
-        L('Save', 'Hifadhi'),
-        async data => {
-          update(await send(data.name));
-          closeModal();
-        }
+      box(
+        'stack',
+        form(
+          [field('name', L('Name', 'Jina'), 'text', { required: true, max: 100, value: person?.name || '' })],
+          L('Save', 'Hifadhi'),
+          async data => {
+            update(await send(data.name));
+            closeModal();
+          }
+        ),
+        person
+          ? btn(
+              L('Remove this person', 'Ondoa mtu huyu'),
+              async () => {
+                if (!confirm(L('Remove this person?', 'Ondoa mtu huyu?'))) return;
+                update(await api(path + '/participants/' + person.id, 'DELETE'));
+                closeModal();
+              },
+              'text-button'
+            )
+          : null
       )
     );
   function update(people) {
@@ -153,39 +167,28 @@ function participantsPanel(path, detail, cap, onChange) {
       ...people.map(x =>
         box(
           'person',
-          box('person-name', h('strong', x.name), muted(roleLabel(x.role))),
-          cap.speakers
-            ? tag(
-                x.introduced ? L('Voice saved', 'Sauti ipo') : L('No voice yet', 'Bado sauti'),
-                x.introduced ? 'ok' : 'warn'
-              )
-            : null,
           box(
-            'row',
-            cap.speakers
-              ? btn(
-                  x.introduced ? L('Record again', 'Rekodi tena') : L('Record voice', 'Rekodi sauti'),
-                  () => recordIntro(path, x, update),
-                  x.introduced ? 'outline' : 'primary'
-                )
-              : null,
-            btn(
-              L('Edit', 'Hariri'),
-              () =>
-                nameForm(L('Edit name', 'Hariri jina'), x, name =>
-                  api(path + '/participants/' + x.id, 'PATCH', { name })
-                ),
-              'text-button'
-            ),
-            btn(
-              L('Remove', 'Ondoa'),
-              async () => {
-                if (confirm(L('Remove this person?', 'Ondoa mtu huyu?')))
-                  update(await api(path + '/participants/' + x.id, 'DELETE'));
-              },
-              'text-button'
+            'person-name',
+            h('strong', x.name),
+            muted(
+              roleLabel(x.role) +
+                (cap.speakers
+                  ? ' · ' + (x.introduced ? L('voice saved', 'sauti ipo') : L('no voice yet', 'bado sauti'))
+                  : '')
             )
-          )
+          ),
+          btn(
+            L('Edit', 'Hariri'),
+            () => nameForm(roleLabel(x.role), x, name => api(path + '/participants/' + x.id, 'PATCH', { name })),
+            'text-button'
+          ),
+          cap.speakers
+            ? btn(
+                x.introduced ? L('Record again', 'Rekodi tena') : L('Record voice', 'Rekodi sauti'),
+                () => recordIntro(path, x, update),
+                x === people.find(y => !y.introduced) ? 'primary' : 'outline'
+              )
+            : null
         )
       ),
       box(

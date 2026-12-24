@@ -52,7 +52,7 @@ for(const [screen,expect] of Object.entries(screens)){
  const text=await t.set(screen,cid,chat.id,inv.id,result);
  assert.ok(text.includes(expect),screen+': '+text.slice(0,160));
  assert.ok(!text.includes('[object Object]'),screen+' invalid rendering');
- if(screen==='interviews')assert.ok(text.includes('Start recording')&&text.includes('Who is in the room')&&text.includes('Open report'));
+ if(screen==='interviews')assert.ok(text.includes('Start recording')&&text.includes('Who is in the room')&&text.includes('Report'));
  const en=t.audit();assert.ok(en.buttons>0,screen+' missing buttons');
  const sw=await t.set(screen,cid,chat.id,inv.id,result,'sw');assert.ok(sw.trim()&&!sw.includes('[object Object]'),screen+' invalid SW');const swAudit=t.audit();assert.equal(swAudit.buttons,en.buttons,screen+' buttons differ by language');
  console.log('PASS DOM construction: '+screen+' EN/SW, '+en.buttons+' controls');

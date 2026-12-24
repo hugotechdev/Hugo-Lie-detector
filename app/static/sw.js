@@ -1,19 +1,19 @@
-const CACHE = 'tia-shell-v5-4-0';
+const CACHE = 'tia-shell-v5-4-1';
 self.addEventListener('install', e =>
   e.waitUntil(
     caches
       .open(CACHE)
       .then(c =>
         c.addAll([
-          '/assets/style.css?v=5.4.0',
-          '/assets/app.js?v=5.4.0',
-          '/assets/camera.js?v=5.4.0',
-          '/assets/device.js?v=5.4.0',
-          '/assets/conversation.js?v=5.4.0',
-          '/assets/live-pcm.js?v=5.4.0',
-          '/assets/icon.png?v=5.4.0',
-          '/assets/icon-512.png?v=5.4.0',
-          '/assets/manifest.webmanifest?v=5.4.0'
+          '/assets/style.css?v=5.4.1',
+          '/assets/app.js?v=5.4.1',
+          '/assets/camera.js?v=5.4.1',
+          '/assets/device.js?v=5.4.1',
+          '/assets/conversation.js?v=5.4.1',
+          '/assets/live-pcm.js?v=5.4.1',
+          '/assets/icon.png?v=5.4.1',
+          '/assets/icon-512.png?v=5.4.1',
+          '/assets/manifest.webmanifest?v=5.4.1'
         ])
       )
       .then(() => self.skipWaiting())

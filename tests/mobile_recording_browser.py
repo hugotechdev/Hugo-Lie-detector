@@ -24,6 +24,7 @@ with sync_playwright() as p:
     page.locator('#dialog input[name=media]').check()
     page.locator('#dialog textarea[name=statement]').fill('Synthetic authorized test audio only')
     page.get_by_role('button',name='Save permission').click()
+    page.locator('.step-next').get_by_role('button',name='Continue to recording').click()
     page.get_by_role('button',name='Start recording').click()
     page.locator('.studio-v5[data-state=recording]').wait_for()
     page.wait_for_timeout(1200)

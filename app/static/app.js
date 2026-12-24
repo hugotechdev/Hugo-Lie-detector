@@ -17,7 +17,7 @@ let auth = null,
   recorder = null,
   stream = null;
 const L = (en, sw) => (lang === 'sw' ? sw : en);
-const WEB_VERSION = '5.4.0';
+const WEB_VERSION = '5.4.1';
 let webUpdateVersion = null,
   versionCheckRunning = false;
 function newerWebVersion(next, current) {
@@ -1142,6 +1142,7 @@ function reviewModal(path, status, options) {
     )
   );
 }
+const allowed = yes => (yes ? L('allowed', 'imeruhusiwa') : L('not allowed', 'haijaruhusiwa'));
 function consentCard(cid, c) {
   return panel(
     L('Privacy & consent', 'Faragha na ridhaa'),
@@ -1153,8 +1154,8 @@ function consentCard(cid, c) {
     ),
     box(
       'row',
-      tag('Media: ' + (c.media ? 'Granted' : 'Not granted'), c.media ? 'ok' : 'warn'),
-      tag('External AI: ' + (c.external_ai ? 'Granted' : 'Not granted'), c.external_ai ? 'ok' : 'warn')
+      tag(L('Recording: ', 'Kurekodi: ') + allowed(c.media), c.media ? 'ok' : 'warn'),
+      tag(L('External AI: ', 'AI ya nje: ') + allowed(c.external_ai), c.external_ai ? 'ok' : 'warn')
     ),
     writeBtn(L('Manage consent', 'Simamia ridhaa'), () =>
       modal(
@@ -1713,7 +1714,7 @@ function liveTranscriptionPanel(cid, i, c, answerForm, studio = null) {
       }
       session.context = new AudioContext();
       await session.context.resume();
-      await session.context.audioWorklet.addModule('/assets/live-pcm.js?v=5.4.0');
+      await session.context.audioWorklet.addModule('/assets/live-pcm.js?v=5.4.1');
       if (session.closed) return;
       const url = new URL(
         '/cases/' + encodeURIComponent(cid) + '/interviews/' + encodeURIComponent(i) + '/live-transcription',
@@ -2035,17 +2036,13 @@ function focusedStudio(cid, detail, c, cap, answerForm, initial, onRecorded) {
     question = box('studio-next'),
     conflict = box('studio-alert'),
     counts = box('studio-counts'),
-    reportSlot = box('studio-report-slot'),
     quality = p('', 'studio-quality'),
     levels = p('', 'muted small');
   video.autoplay = true;
   video.playsInline = true;
   video.muted = true;
-  const cameraHint = box(
-    'studio-camera-hint',
-    glyph('video'),
-    muted(L('Preview your camera before recording', 'Angalia kamera kabla ya kurekodi'))
-  );
+  const cameraOpen = box('studio-camera-open'),
+    cameraHint = box('studio-camera-hint', glyph('video'), cameraOpen);
   const cameraLabel = muted(L('Rear camera', 'Kamera ya nyuma')),
     cameraError = muted('');
   cameraError.setAttribute('role', 'status');
@@ -2068,7 +2065,10 @@ function focusedStudio(cid, detail, c, cap, answerForm, initial, onRecorded) {
     async () => previewCamera(facing === 'environment' ? 'user' : 'environment', true),
     'outline'
   );
-  const cameraTools = box('studio-camera-tools', previewBtn, flip, cameraError);
+  cameraOpen.append(previewBtn);
+  flip.classList.add('studio-flip');
+  flip.hidden = true;
+  camera.append(flip);
   function stopPreview() {
     previewEpoch++;
     previewStream?.getTracks().forEach(t => t.stop());
@@ -2080,7 +2080,7 @@ function focusedStudio(cid, detail, c, cap, answerForm, initial, onRecorded) {
       ? mode === 'user'
         ? L('Front camera', 'Kamera ya mbele')
         : L('Rear camera', 'Kamera ya nyuma')
-      : L('Camera ready', 'Kamera tayari');
+      : '';
   }
   function constraints(mode, strict = false, device = null) {
     return {
@@ -2115,12 +2115,15 @@ function focusedStudio(cid, detail, c, cap, answerForm, initial, onRecorded) {
     stopPreview();
     video.srcObject = null;
     cameraHint.hidden = false;
+    flip.hidden = true;
     previewPending = true;
     const epoch = previewEpoch;
     studioActive = {
       abort: () => {
         stopPreview();
         video.srcObject = null;
+        cameraHint.hidden = false;
+        flip.hidden = true;
         studioActive = null;
       },
       hasUnsaved: () => false
@@ -2143,8 +2146,7 @@ function focusedStudio(cid, detail, c, cap, answerForm, initial, onRecorded) {
       video.srcObject = incoming;
       video.play().catch(() => {});
       cameraHint.hidden = true;
-      status.textContent = L('Preview', 'Muonekano');
-      previewBtn.textContent = L('Refresh preview', 'Onyesha tena');
+      flip.hidden = false;
       cameraError.textContent = '';
     } catch (e) {
       if (epoch !== previewEpoch) return;
@@ -2428,7 +2430,6 @@ function focusedStudio(cid, detail, c, cap, answerForm, initial, onRecorded) {
     notes.replaceChildren();
     add(
       notes,
-      h('h3', L('Live updates', 'Taarifa live')),
       r.conflicts.length
         ? r.conflicts
             .slice(-3)
@@ -2608,7 +2609,6 @@ function focusedStudio(cid, detail, c, cap, answerForm, initial, onRecorded) {
     stream = null;
     video.srcObject = null;
     cameraHint.hidden = false;
-    cameraTools.hidden = false;
     recorder = null;
     studioActive = null;
   }
@@ -2754,7 +2754,7 @@ function focusedStudio(cid, detail, c, cap, answerForm, initial, onRecorded) {
       try {
         if (videoMode) {
           cameraHint.hidden = true;
-          cameraTools.hidden = true;
+          flip.hidden = true;
           const actual = stream.getVideoTracks()[0]?.getSettings?.().facingMode;
           labelCamera(actual || facing, !!actual);
           video.srcObject = stream;
@@ -2782,7 +2782,7 @@ function focusedStudio(cid, detail, c, cap, answerForm, initial, onRecorded) {
         tickTimer = setInterval(tick, 150);
         showState('recording');
         done.replaceChildren();
-        advanced.hidden = true;
+        role.hidden = true;
         start.hidden = true;
         pause.hidden = end.hidden = mark.hidden = false;
         window.scrollTo(0, 0);
@@ -2824,7 +2824,7 @@ function focusedStudio(cid, detail, c, cap, answerForm, initial, onRecorded) {
     quality.textContent = '';
     service.textContent = '';
     pause.hidden = end.hidden = mark.hidden = true;
-    advanced.hidden = false;
+    role.hidden = false;
     start.hidden = false;
     setButton(start, videoMode ? 'video' : 'audio', L('New recording', 'Rekodi mpya'));
     if (eventPending.length) {
@@ -2887,12 +2887,10 @@ function focusedStudio(cid, detail, c, cap, answerForm, initial, onRecorded) {
     L('Write an answer by hand', 'Andika jibu kwa mkono'),
     box('stack', words ? live : null, answerForm)
   );
-  const advanced = fold(L('Recording options', 'Chaguo za rekodi'), role);
-  const updates = fold(L('Statements so far', 'Kauli hadi sasa'), box('stack', counts, notes));
-  const reportButton = btn(L('Open report', 'Fungua ripoti'), async () => {
-    reportSlot.replaceChildren(studioReportPanel(await api(base + '/studio-report'), cid));
-    reportSlot.scrollIntoView({ block: 'start', behavior: 'smooth' });
-  });
+  const more = fold(
+    L('More', 'Zaidi'),
+    box('stack', role, h('h3', L('Statements so far', 'Kauli hadi sasa')), counts, notes, reviewFold, levels)
+  );
   const head = box('studio-head', box('studio-status', el('span', 'studio-dot'), status), timer);
   showState('ready');
   add(
@@ -2902,14 +2900,12 @@ function focusedStudio(cid, detail, c, cap, answerForm, initial, onRecorded) {
       box(
         'studio-stage',
         head,
-        h('h2', detail.title, 'studio-title'),
         videoMode ? camera : null,
-        videoMode ? cameraTools : null,
+        videoMode ? cameraError : null,
         quality,
         signals,
         box('studio-save', saveState, retry)
-      ),
-      done
+      )
     ),
     box(
       'studio-side',
@@ -2922,16 +2918,61 @@ function focusedStudio(cid, detail, c, cap, answerForm, initial, onRecorded) {
           )
         : null,
       conflict,
-      box('studio-more', updates, reviewFold, advanced, fold(L('Sound figures', 'Namba za sauti'), levels)),
-      reportButton
+      box('studio-more', more)
     ),
-    controls,
-    reportSlot
+    controls
   );
+  root.done = done;
+  // Show the picture at once when the camera is already allowed; otherwise wait for a tap.
+  root.opened = async () => {
+    if (!videoMode || previewStream || running) return;
+    const allowed = await navigator.permissions?.query({ name: 'camera' }).catch(() => null);
+    if (allowed?.state === 'granted') await previewCamera(facing);
+  };
   root.studioRefresh = async r => {
     drawNext(r);
     await refresh();
   };
+  return root;
+}
+// One interview, one task on the screen at a time. The step is remembered while the page is redrawn.
+const interviewStep = { id: null, name: '' };
+function interviewSteps(id, steps, first, done = null) {
+  const tabs = el('nav', 'steps'),
+    bodies = new Map(steps.map(s => [s.name, box('step-body', s.body)]));
+  tabs.setAttribute('aria-label', L('Interview steps', 'Hatua za mahojiano'));
+  function draw(name) {
+    for (const [key, body] of bodies) body.hidden = key !== name;
+    if (done) done.hidden = name !== 'talk';
+    tabs.replaceChildren(
+      ...steps.map((s, i) => {
+        const b = btn('', () => show(s.name), 'step');
+        b.append(h('span', String(i + 1), 'step-number'), h('span', s.label));
+        b.disabled = !!s.locked;
+        if (s.name === name) b.setAttribute('aria-current', 'step');
+        return b;
+      })
+    );
+  }
+  function show(name, scroll = true) {
+    if (studioActive) {
+      if (studioActive.hasUnsaved()) {
+        if (done) done.hidden = false;
+        return toast(L('Finish and save first.', 'Maliza na hifadhi kwanza.'), true);
+      }
+      studioActive.abort();
+    }
+    Object.assign(interviewStep, { id, name });
+    draw(name);
+    if (scroll) window.scrollTo({ top: 0 });
+    return steps.find(s => s.name === name).opened?.();
+  }
+  const kept = interviewStep.id === id && steps.find(s => s.name === interviewStep.name && !s.locked);
+  const root = box('step-pages', tabs, done, ...bodies.values());
+  root.show = show;
+  // After the page is in place, so that the camera and the report know they are visible.
+  setTimeout(() => root.isConnected && Promise.resolve(show(kept ? kept.name : first, false)).catch(() => {}));
+  draw(kept ? kept.name : first);
   return root;
 }
 async function interviews() {
@@ -3119,22 +3160,30 @@ async function interviews() {
     },
     'text-button'
   );
-  const context = box(
-    'session-context',
-    box(
-      'stack-tight',
-      back,
-      h('h1', detail.title),
-      muted(
-        (cases.find(x => x.id === cid)?.title || '') + ' · ' + (detail.mode === 'video' ? 'Video' : L('Audio', 'Sauti'))
-      )
-    )
-  );
-  const briefing = fold(
-    L('Interview objective & context', 'Lengo na muktadha'),
-    box('stack', p(detail.objective || L('Not specified', 'Halijawekwa')), p(detail.context || '—'))
-  );
   const consent = interviewConsent(cid, c);
+  let steps = null;
+  const toReport = box('step-next');
+  const details = btn(
+    L('Details', 'Maelezo'),
+    () =>
+      modal(
+        detail.title,
+        box(
+          'stack',
+          box('module', muted(L('Case', 'Kesi')), p(cases.find(x => x.id === cid)?.title || '—')),
+          box('module', muted(L('Objective', 'Lengo')), p(detail.objective || '—')),
+          detail.context ? box('module', muted(L('Context', 'Muktadha')), p(detail.context)) : null,
+          c.media ? consent : null
+        )
+      ),
+    'text-button'
+  );
+  const header = box(
+    'session-setup',
+    box('session-bar', back, details),
+    h('h1', detail.title),
+    muted((detail.mode === 'video' ? 'Video' : L('Audio', 'Sauti')) + ' · ' + detail.created_at.slice(0, 10))
+  );
   const capture =
     readonly() || !c.media
       ? null
@@ -3142,45 +3191,79 @@ async function interviews() {
           recordingsHere.refresh().catch(() => {});
           if (!ended) return;
           talk?.refresh().catch(e => toast(e.message, true));
-          talk?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+          steps.show('talk');
         });
-  const people = capture ? participantsPanel(base, detail, cap, () => talk?.refresh()) : null;
   const talk = c.media
     ? conversationPanel(cid, detail, async () => {
         const [d, r] = await Promise.all([api(base), api(base + '/suggestions?language=' + lang)]);
+        toReport.hidden = d.transcript_state !== 'confirmed';
         drawTurns(d);
         drawSuggestions(r);
         activeResult = null;
         await capture?.studioRefresh(r);
       })
     : null;
-  const review = box(
-    'stack focus-review',
-    panel(L('AI Copilot', 'Msaidizi wa AI'), suggestionList, external),
-    panel(L('Review answer', 'Hakiki jibu'), answerForm, fold(L('Saved answers', 'Majibu yaliyohifadhiwa'), turnList))
+  const voiceNote = muted('');
+  const noteVoices = () => {
+    const silent = cap.speakers && detail.participants.some(x => !x.introduced);
+    voiceNote.hidden = !silent;
+    voiceNote.textContent = L(
+      'You can continue without voices, but you will have to name the speakers yourself.',
+      'Unaweza kuendelea bila sauti, lakini utataja wasemaji mwenyewe baadaye.'
+    );
+  };
+  noteVoices();
+  const toRecording = box(
+    'step-next',
+    voiceNote,
+    btn(L('Continue to recording', 'Endelea kurekodi'), () => steps.show('record'), 'primary')
   );
-  const setup = box(
-    'session-setup',
-    context,
-    fold(L('Case details & consent', 'Maelezo na ridhaa'), box('stack', briefing, c.media ? consent : null)),
-    c.media ? null : consent
+  const prepare = capture
+    ? [
+        participantsPanel(base, detail, cap, () => {
+          noteVoices();
+          talk?.refresh();
+        }),
+        toRecording
+      ]
+    : [
+        c.media ? null : consent,
+        readonly()
+          ? null
+          : fold(
+              L('Write the interview by hand instead', 'Andika mahojiano kwa mkono'),
+              box('stack focus-review', panel(L('Answer', 'Jibu'), answerForm), suggestionList, external)
+            )
+      ];
+  toReport.append(btn(L('Continue to the report', 'Endelea kwenye ripoti'), () => steps.show('report'), 'primary'));
+  toReport.hidden = detail.transcript_state !== 'confirmed';
+  const report = box('studio-report-slot');
+  steps = interviewSteps(
+    invId,
+    [
+      { name: 'prepare', label: L('Prepare', 'Andaa'), body: prepare },
+      { name: 'record', label: L('Record', 'Rekodi'), body: capture, locked: !capture, opened: capture?.opened },
+      {
+        name: 'talk',
+        label: L('Conversation', 'Mazungumzo'),
+        body: [talk, recordingsHere, toReport],
+        locked: !talk
+      },
+      {
+        name: 'report',
+        label: L('Report', 'Ripoti'),
+        body: [
+          report,
+          fold(L('Saved answers', 'Majibu yaliyohifadhiwa'), turnList),
+          fold(L('Sound measurements', 'Vipimo vya rekodi'), clips)
+        ],
+        opened: async () => report.replaceChildren(studioReportPanel(await api(base + '/studio-report'), cid))
+      }
+    ],
+    talk && (detail.device_recordings.length || older.length) ? 'talk' : 'prepare',
+    capture?.done
   );
-  const extras = box(
-    'session-extra',
-    capture ? fold(L('Saved answers', 'Majibu yaliyohifadhiwa'), turnList) : null,
-    fold(L('Sound measurements', 'Vipimo vya rekodi'), box('stack', clips)),
-    fold(L('Other sessions', 'Vipindi vingine'), ls)
-  );
-  return box(
-    'studio-session',
-    setup,
-    people,
-    capture,
-    talk,
-    recordingsHere,
-    capture ? null : fold(L('Manual interview notes', 'Maelezo ya mahojiano'), review),
-    extras
-  );
+  return box('studio-session', header, steps);
 }
 function analysisResult(r) {
   const b = r.baseline;

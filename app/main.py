@@ -11,7 +11,7 @@ from . import enterprise as E
 from . import speakers, speech, statements, transcripts, storage as S, brain, knowledge, media, acoustics, vision, live_transcription, mobile_updates, interview as copilot
 ROOT=Path(__file__).parent
 PRODUCT='HUGO Interview Intelligence'
-VERSION='5.4.0'
+VERSION='5.4.1'
 # Raise this when the wording in static/terms.html changes; customers are asked to accept again.
 TERMS_VERSION='2026-12-24.4'
 @asynccontextmanager
