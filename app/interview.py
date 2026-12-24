@@ -9,13 +9,15 @@ def suggestions(brief, turns, claims, language='sw'):
     asked={normalize(t['question']) for t in turns}
     def add(kind,en,ki,reason,refs=()):
         q=ki if sw else en
-        if normalize(q) in asked or any(x['question']==q for x in items):return
+        if normalize(q) in asked or any(x['question']==q for x in items):
+            return
         items.append({'kind':kind,'question':q,'reason':reason,'turn_ids':list(refs)})
     objective=brief.get('objective','')
     latest=turns[-1] if turns else None
     if not latest:
         add('opening','Please describe what happened, in your own words.','Tafadhali eleza kilichotokea kwa maneno yako mwenyewe.', 'Open account / Maelezo wazi')
-        if objective:add('objective','What do you know directly about the subject of this interview?','Unafahamu nini moja kwa moja kuhusu suala la mahojiano haya?', ('Lengo: ' if sw else 'Objective: ')+objective[:300])
+        if objective:
+            add('objective','What do you know directly about the subject of this interview?','Unafahamu nini moja kwa moja kuhusu suala la mahojiano haya?', ('Lengo: ' if sw else 'Objective: ')+objective[:300])
     else:
         answer=latest['answer']
         refs=[latest['id']]

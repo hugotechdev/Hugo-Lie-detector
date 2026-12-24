@@ -11,6 +11,8 @@ class Node {
  append(...nodes){for(const n of nodes){if(n instanceof Node)this.children.push(n);else if(typeof n==='string')this.children.push(new Node('#text',n));else throw Error('Invalid element child '+String(n))}}
  replaceChildren(...nodes){this._text='';this.children=[];this.append(...nodes)}
  get firstChild(){return this.children[0]}
+ get isConnected(){return true}
+ play(){return Promise.resolve()}
  addEventListener(name,fn){this.events[name]=fn}
  setAttribute(k,v){this.attributes[k]=v}
  querySelector(tag){for(const c of this.children){if(c.tagName===tag)return c;const nested=c.querySelector(tag);if(nested)return nested}return null}
@@ -28,8 +30,8 @@ const request=async(path,opts={})=>{
  return r;
 };
 const context=vm.createContext({window:{addEventListener(){},scrollTo(){}},document,Node,localStorage:{getItem(){return null},setItem(){}},navigator:{},matchMedia:()=>({matches:false}),fetch:request,FormData,Headers,URL,setTimeout:()=>{},clearTimeout:()=>{},confirm:()=>true,console});
-let source=fs.readFileSync('app/static/app.js','utf8').replace('start().catch(()=>showLogin());','');
-source+='\n globalThis.test={api,render,async init(username="hugotech",password="demo-local-test-password"){await api("/api/auth/login","POST",{username,password});auth=await api("/api/auth/me");csrf=auth.csrf;lang="en";await refreshCases();},async set(v,cid,chatId,interviewId,result,language="en"){lang=language;screen=v;selected=cid;activeChat=chatId;activeInterview=interviewId;activeResult=result;await refreshCases();await render();return $("view").textContent}, audit(){let buttons=0,submits=0;function walk(node){if(node.tagName==="button"){buttons++;if(node.type==="submit"){submits++;}}for(const c of node.children)walk(c)}walk($("view"));return {buttons,submits}}};';
+let source=fs.readFileSync('app/static/app.js','utf8').replace(/start\(\)\.catch\(\s*\(\)\s*=>\s*showLogin\(\)\s*\);/,'');
+source+='\n globalThis.test={api,request:api,async accept(me){csrf=me.csrf;await api("/api/auth/terms","POST",{version:me.terms_version})},render,async init(username="hugotech",password="demo-local-test-password"){await api("/api/auth/login","POST",{username,password});auth=await api("/api/auth/me");csrf=auth.csrf;lang="en";await refreshCases();},async set(v,cid,chatId,interviewId,result,language="en"){lang=language;screen=v;selected=cid;activeChat=chatId;activeInterview=interviewId;activeResult=result;await refreshCases();await render();return $("view").textContent}, audit(){let buttons=0,submits=0;function walk(node){if(node.tagName==="button"){buttons++;if(node.type==="submit"){submits++;}}for(const c of node.children)walk(c)}walk($("view"));return {buttons,submits}}};';
 vm.runInContext(source,context);
 const t=context.test;
 await t.init();const a=await t.api('/cases','POST',{title:'DOM-test fixture',description:'Synthetic'});
@@ -54,6 +56,29 @@ for(const [screen,expect] of Object.entries(screens)){
  const sw=await t.set(screen,cid,chat.id,inv.id,result,'sw');assert.ok(sw.trim()&&!sw.includes('[object Object]'),screen+' invalid SW');const swAudit=t.audit();assert.equal(swAudit.buttons,en.buttons,screen+' buttons differ by language');
  console.log('PASS DOM construction: '+screen+' EN/SW, '+en.buttons+' controls');
 }
+// Camera selection and preview lifecycle with synthetic browser media devices.
+const calls=[],stopped=[];
+context.navigator.mediaDevices={getUserMedia:async c=>{
+ calls.push(c);const mode=c.video.facingMode.exact||c.video.facingMode.ideal;
+ const track={getSettings:()=>({facingMode:mode,deviceId:mode+'-camera'}),stop:()=>stopped.push(mode)};
+ return {getTracks:()=>[track],getVideoTracks:()=>[track]};
+}};
+const vid=await t.api('/cases/'+cid+'/interviews','POST',{title:'Synthetic video interview',mode:'video'});
+await t.set('interviews',cid,null,vid.id,null,'en');
+function findButton(root,name){if(root.tagName==='button'&&root.textContent===name)return root;for(const child of root.children){const b=findButton(child,name);if(b)return b}return null}
+const view=ids.get('view');
+assert.ok(findButton(view,'Preview camera'));
+assert.ok(findButton(view,'Switch camera'));
+assert.equal(calls.length,0,'camera opened before action');
+await findButton(view,'Preview camera').events.click();
+assert.equal(calls[0].video.facingMode.ideal,'environment');
+assert.equal(calls[0].audio,false,'preview must not request microphone');
+await findButton(view,'Switch camera').events.click();
+assert.equal(calls[1].video.facingMode.exact,'user');
+assert.deepEqual(stopped,['environment']);
+await t.set('dashboard',cid,null,null,null,'en');
+assert.deepEqual(stopped,['environment','user']);
+console.log('PASS mocked rear-to-front camera preview, no microphone, release on navigation');
 await t.api('/cases/'+cid,'DELETE');
 const user='enterprise-dom-'+Date.now();
 const o=await t.api('/api/commercial/organizations','POST',{name:'Enterprise DOM fixture',kind:'company',contact:'test@example.invalid',username:user,password:'fictional-enterprise-password'});
@@ -62,6 +87,9 @@ for(const language of ['en','sw']){
  const text=await t.set('commercial',null,null,null,null,language);
  assert.match(text,/Enterprise DOM fixture/);assert.ok(t.audit().buttons>=3);console.log('PASS commercial '+language);
 }
+await t.request('/api/auth/login','POST',{username:user,password:'fictional-enterprise-password'});
+const me=await t.request('/api/auth/me');
+await t.accept(me);
 await t.init(user,'fictional-enterprise-password');
 const branch=await t.api('/api/workspace/branches','POST',{name:'Fixture Branch'});
 await t.api('/api/workspace/departments','POST',{name:'Fixture Department',branch_id:branch.id});

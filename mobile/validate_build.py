@@ -1,5 +1,5 @@
 """Reject misconfigured URLs, and reject tags that do not match app versions."""
-import os,re
+import os, re
 from pathlib import Path
 from urllib.parse import urlparse
 u=urlparse(os.environ.get('TIA_URL',''))

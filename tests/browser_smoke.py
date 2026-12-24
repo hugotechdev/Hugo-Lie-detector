@@ -19,7 +19,8 @@ def compact_controls(page,name):
   }""")
   for r in result:
    assert r['width'] <= max(100,r['natural']+30), f'{name}: stretched control {r}'
-   if width<=720: assert r['height']>=43, f'{name}: undersized mobile control {r}'
+   if width<=720:
+       assert r['height']>=43, f'{name}: undersized mobile control {r}'
  page.set_viewport_size({'width':1440,'height':900})
 
 with sync_playwright() as p:
@@ -30,16 +31,16 @@ with sync_playwright() as p:
  page.goto(base)
  page.locator('#loginForm').wait_for()
  assert page.locator('#loginPublicLink').get_attribute('href') == '/about'
- assert page.locator('#loginDownload').get_attribute('href') == '/get-app'
+ assert page.locator('#loginDownload').get_attribute('href') == '/about#download'
  page.locator('#loginPublicLink').click()
  page.locator('#download').wait_for()
- page.get_by_text("Mobile releases are not yet published. Use the web app.").wait_for()
+ page.get_by_text("Not published",exact=True).first.wait_for()
  assert page.locator('#androidDownload').get_attribute('href') is None
  for width in (1440,390,320):
   page.set_viewport_size({'width':width,'height':900})
   assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1'), f'Public overflow at {width}px'
  page.set_viewport_size({'width':1440,'height':900})
- page.goto(base+"/login?register=1")
+ page.goto(base+"/login?demo=1")
  page.locator('#dialog').wait_for(state='visible')
  page.locator('#closeDialog').click()
  page.goto(base+"/login")
@@ -80,7 +81,7 @@ with sync_playwright() as p:
   page.get_by_role('heading',name=text,exact=True).wait_for()
  page.get_by_role('button',name='Open AI analysis').click()
  page.get_by_role('button',name='Run analysis').click()
- page.get_by_text('Arrival time is earlier than departure time',exact=False).wait_for()
+ page.get_by_text('Arrival time is earlier than departure time',exact=False).first.wait_for()
  compact_controls(page,'AI Analysis')
  page.screenshot(path='/tmp/tia-analysis.png',full_page=True)
  # Every navigation route should display a valid page.
@@ -89,10 +90,14 @@ with sync_playwright() as p:
   page.locator('#view h1').wait_for()
   assert not page.locator('#view').inner_text().startswith('Loading')
   compact_controls(page,name)
- page.locator('#navigation').get_by_role('button',name='Home').click();page.locator('#view .record-launch').wait_for()
+ page.locator('#navigation').get_by_role('button',name='Home').click()
+ page.locator('#view .record-launch').wait_for()
  page.set_viewport_size({'width':390,'height':844})
  page.screenshot(path='/tmp/tia-mobile.png',full_page=True)
  assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), 'Mobile overflow'
- page.locator('#bottomNav').get_by_role('button',name='Menu').click();page.locator('#drawerScrim').wait_for(state='visible');page.locator('#navigation').get_by_role('button',name='Log out').click();page.locator('#loginForm').wait_for()
+ page.locator('#bottomNav').get_by_role('button',name='Menu').click()
+ page.locator('#drawerScrim').wait_for(state='visible')
+ page.locator('#navigation').get_by_role('button',name='Log out').click()
+ page.locator('#loginForm').wait_for()
  b.close()
  print('Browser flow passed: login, language, create case, add statements, analyze, menu navigation, mobile viewport, logout.')

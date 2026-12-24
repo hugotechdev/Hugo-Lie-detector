@@ -1,5 +1,5 @@
 """Local SQLite API integration; external calls are mocked or disabled."""
-import os,tempfile,unittest,json,io,hashlib,base64,struct,time,hmac
+import os, tempfile, unittest, json, io, hashlib, base64, struct, time, hmac
 from pathlib import Path
 from unittest.mock import patch
 from fastapi.testclient import TestClient
@@ -7,40 +7,61 @@ _tmp=tempfile.TemporaryDirectory()
 os.environ.update(DATABASE_URL='sqlite:///'+str(Path(_tmp.name)/'integration.db'),ADMIN_USERNAME='owner',ADMIN_PASSWORD='owner-example-password',SESSION_SECRET='test-only-long-secret-01234567890123456789')
 os.environ.pop('OPENAI_API_KEY',None)
 from app.main import app
-from app import storage as S,brain,evaluation
+from app import storage as S, brain, evaluation
 
 class Integration(unittest.TestCase):
  @classmethod
  def setUpClass(cls):
-    cls.client=TestClient(app);cls.client.__enter__()
+    cls.client=TestClient(app)
+    cls.client.__enter__()
  @classmethod
- def tearDownClass(cls):cls.client.__exit__(None,None,None)
+ def tearDownClass(cls):
+     cls.client.__exit__(None,None,None)
  def setUp(self):
     self.c=self.client
-    self.c.cookies.clear();r=self.c.post('/api/auth/login',json={'username':'owner','password':'owner-example-password'});self.assertEqual(r.status_code,200,r.text)
-    self.me=self.c.get('/api/auth/me').json();self.h={'X-CSRF-Token':self.me['csrf']}
+    self.c.cookies.clear()
+    r=self.c.post('/api/auth/login',json={'username':'owner','password':'owner-example-password'})
+    self.assertEqual(r.status_code,200,r.text)
+    self.me=self.c.get('/api/auth/me').json()
+    self.h={'X-CSRF-Token':self.me['csrf']}
  def post(self,path,data=None,status=200,**kw):
-    r=self.c.post(path,json=data,headers=self.h,**kw);self.assertEqual(r.status_code,status,r.text);return r.json() if r.content else None
- def new_case(self):return self.post('/cases',{'title':'Fictional test'},201)['id']
- def claim(self,cid,text):return self.post('/cases/'+cid+'/claims',{'text':text,'source':'synthetic interview','speaker':'A','event_date':'2026-12-20'},201)
- def consent(self,cid,scope,granted=True):return self.post('/cases/'+cid+'/consents',{'scope':scope,'granted':granted,'statement':'Fictional test participant permission recorded.'})
+    r=self.c.post(path,json=data,headers=self.h,**kw)
+    self.assertEqual(r.status_code,status,r.text)
+    return r.json() if r.content else None
+ def accept(self,c):
+    me=c.get('/api/auth/me').json()
+    h={'X-CSRF-Token':me['csrf']}
+    if me['terms_required']:
+        self.assertEqual(c.get('/cases').status_code,403)
+        self.assertEqual(c.post('/api/auth/terms',json={'version':'old'},headers=h).status_code,409)
+        self.assertEqual(c.post('/api/auth/terms',json={'version':me['terms_version']},headers=h).status_code,200)
+    return h
+ def new_case(self):
+     return self.post('/cases',{'title':'Fictional test'},201)['id']
+ def claim(self,cid,text):
+     return self.post('/cases/'+cid+'/claims',{'text':text,'source':'synthetic interview','speaker':'A','event_date':'2026-12-20'},201)
+ def consent(self,cid,scope,granted=True):
+     return self.post('/cases/'+cid+'/consents',{'scope':scope,'granted':granted,'statement':'Fictional test participant permission recorded.'})
  def test_auth_csrf_logout(self):
     self.assertEqual(self.c.post('/cases',json={'title':'blocked'}).status_code,403)
     self.assertEqual(self.c.post('/cases',json={'title':'blocked'},headers={**self.h,'Origin':'https://other.invalid'}).status_code,403)
-    self.post('/api/auth/logout',{});self.assertEqual(self.c.get('/cases').status_code,401)
+    self.post('/api/auth/logout',{})
+    self.assertEqual(self.c.get('/cases').status_code,401)
  def test_quick_interview(self):
     data={'title':'Quick recording fixture','objective':'Verify a date','context':'Fictional context','mode':'video'}
     before=len(self.c.get('/cases').json())
     self.assertEqual(self.c.post('/api/interviews/quick',json=data).status_code,403)
     self.post('/api/interviews/quick',{**data,'objective':''},422)
     self.assertEqual(len(self.c.get('/cases').json()),before)
-    r=self.post('/api/interviews/quick',data,201);cid=r['case_id']
+    r=self.post('/api/interviews/quick',data,201)
+    cid=r['case_id']
     self.assertEqual(len(self.c.get('/cases').json()),before+1)
     detail=self.c.get(f'/cases/{cid}/interviews/{r["id"]}').json()
     self.assertEqual(detail['mode'],'video')
     self.assertEqual(detail['objective'],data['objective'])
     permission=self.c.get(f'/cases/{cid}/consents').json()
-    self.assertFalse(permission['media']);self.assertFalse(permission['external_ai'])
+    self.assertFalse(permission['media'])
+    self.assertFalse(permission['external_ai'])
     existing=self.post('/api/interviews/quick',{**data,'case_id':cid,'mode':'audio'},201)
     self.assertEqual(existing['case_id'],cid)
     self.assertEqual(len(self.c.get('/cases').json()),before+1)
@@ -67,7 +88,8 @@ class Integration(unittest.TestCase):
     self.assertEqual(r['turns'],[])
     self.assertEqual(r['counts']['supported'],0)
     self.assertEqual(self.c.get(base+'/studio-report.docx').status_code,200)
-    with S.db() as d:self.assertTrue(d.one('SELECT payload FROM studio_events WHERE id=?',(event['id'],))['payload'].startswith('enc:'))
+    with S.db() as d:
+        self.assertTrue(d.one('SELECT payload FROM studio_events WHERE id=?',(event['id'],))['payload'].startswith('enc:'))
     self.assertEqual(self.c.get('/cases/'+cid+'/interviews/not-found/studio-report').status_code,404)
     with patch('app.vision.model_status',return_value={'face_landmarks':False,'pose_landmarks':False}):
         self.assertEqual(self.c.post(base+'/visual-frame',files={'file':('frame.jpg',b'fixture')},headers=self.h).status_code,503)
@@ -75,9 +97,12 @@ class Integration(unittest.TestCase):
     from app.mobile_updates import select_releases
     repo='example/hugo'
     def release(v,apk=True,ios=False,pre=False):
-        tag='v'+v;assets=[]
-        if apk:assets.append({'name':'Hugo-Lie-Detector.apk','state':'uploaded','size':1,'browser_download_url':f'https://github.com/{repo}/releases/download/{tag}/Hugo-Lie-Detector.apk'})
-        if ios:assets.append({'name':'ios-approved.txt','state':'uploaded','size':1})
+        tag='v'+v
+        assets=[]
+        if apk:
+            assets.append({'name':'Hugo-Lie-Detector.apk','state':'uploaded','size':1,'browser_download_url':f'https://github.com/{repo}/releases/download/{tag}/Hugo-Lie-Detector.apk'})
+        if ios:
+            assets.append({'name':'ios-approved.txt','state':'uploaded','size':1})
         return {'tag_name':tag,'draft':False,'prerelease':pre,'assets':assets}
     releases=[release('3.9.0',ios=True),release('3.10.0'),release('9.0.0',pre=True),release('4.0.0',apk=False)]
     result=select_releases(repo,releases,'https://testflight.apple.com/join/demo')
@@ -97,59 +122,91 @@ class Integration(unittest.TestCase):
         M._cache.clear()
 
  def test_case_lifecycle_report_and_conflict(self):
-    cid=self.new_case();a=self.claim(cid,'I left the office at 17:00');self.claim(cid,'I arrived home at 16:30')
+    cid=self.new_case()
+    a=self.claim(cid,'I left the office at 17:00')
+    self.claim(cid,'I arrived home at 16:30')
     self.post(f'/cases/{cid}/claims/{a["id"]}/review',{'status':'supported','reason':'Synthetic document review'})
-    report=self.c.get(f'/cases/{cid}/report').json();self.assertEqual(report['summary']['reviewed'],1);self.assertEqual(len(report['conflicts']),1)
+    report=self.c.get(f'/cases/{cid}/report').json()
+    self.assertEqual(report['summary']['reviewed'],1)
+    self.assertEqual(len(report['conflicts']),1)
     self.assertEqual(self.c.get(f'/cases/{cid}/report.txt').status_code,200)
     result=self.post(f'/cases/{cid}/analyse',{'focus':'all','language':'en'})
-    self.assertEqual(len(result['modules']),10);self.assertEqual(result['mode'],'local');self.assertTrue(result['references'])
-    hist=self.c.get(f'/cases/{cid}/analyses').json();self.assertEqual(hist[0]['result']['input_digest'],result['input_digest'])
+    self.assertEqual(len(result['modules']),10)
+    self.assertEqual(result['mode'],'local')
+    self.assertTrue(result['references'])
+    hist=self.c.get(f'/cases/{cid}/analyses').json()
+    self.assertEqual(hist[0]['result']['input_digest'],result['input_digest'])
     self.assertEqual(self.c.delete(f'/cases/{cid}',headers=self.h).status_code,204)
     self.assertEqual(self.c.get(f'/cases/{cid}').status_code,404)
  def test_case_isolation(self):
-    cid=self.new_case();name='analyst-'+S.uid()[:10]
+    cid=self.new_case()
+    name='analyst-'+S.uid()[:10]
     self.post('/api/admin/users',{'username':name,'password':'independent-password','role':'analyst'},201)
     with TestClient(app) as other:
         self.assertEqual(other.post('/api/auth/login',json={'username':name,'password':'independent-password'}).status_code,200)
         h={'X-CSRF-Token':other.get('/api/auth/me').json()['csrf']}
-        self.assertEqual(other.get('/cases').json(),[]);self.assertEqual(other.get('/cases/'+cid).status_code,404)
+        self.assertEqual(other.get('/cases').json(),[])
+        self.assertEqual(other.get('/cases/'+cid).status_code,404)
         self.assertEqual(other.post('/cases/'+cid+'/claims',json={'text':'x','source':'y'},headers=h).status_code,404)
         self.assertEqual(other.get('/api/admin/users').status_code,403)
  def test_evidence_integrity_and_review(self):
-    cid=self.new_case();path=f'/cases/{cid}/evidence';data=b'Synthetic evidence content'
-    r=self.c.post(path,files={'file':('test.txt',data,'text/plain')},headers=self.h);self.assertEqual(r.status_code,201,r.text);eid=r.json()['id']
-    detail=self.c.get(path+'/'+eid).json();self.assertEqual(detail['content'],data.decode());self.assertEqual(detail['sha256'],hashlib.sha256(data).hexdigest())
+    cid=self.new_case()
+    path=f'/cases/{cid}/evidence'
+    data=b'Synthetic evidence content'
+    r=self.c.post(path,files={'file':('test.txt',data,'text/plain')},headers=self.h)
+    self.assertEqual(r.status_code,201,r.text)
+    eid=r.json()['id']
+    detail=self.c.get(path+'/'+eid).json()
+    self.assertEqual(detail['content'],data.decode())
+    self.assertEqual(detail['sha256'],hashlib.sha256(data).hexdigest())
     self.assertEqual(self.c.get(path+'/'+eid+'/download').content,data)
     self.post(path+'/'+eid+'/review',{'status':'verified','reason':'Byte integrity reviewed only'})
     with S.db() as d:
-        row=d.one('SELECT raw,content FROM tia_evidence WHERE id=?',(eid,));self.assertTrue(row['raw'].startswith('enc:'));self.assertNotIn(data.decode(),row['content'])
+        row=d.one('SELECT raw,content FROM tia_evidence WHERE id=?',(eid,))
+        self.assertTrue(row['raw'].startswith('enc:'))
+        self.assertNotIn(data.decode(),row['content'])
     self.assertEqual(self.c.post(path,files={'file':('x.exe',b'x')},headers=self.h).status_code,415)
     self.assertEqual(self.c.delete(path+'/'+eid,headers=self.h).status_code,204)
  def test_media_consent(self):
-    cid=self.new_case();path=f'/cases/{cid}/evidence'
+    cid=self.new_case()
+    path=f'/cases/{cid}/evidence'
     self.assertEqual(self.c.post(path,files={'file':('test.wav',b'fake')},headers=self.h).status_code,403)
     self.consent(cid,'media')
     import wave
     buf=io.BytesIO()
-    with wave.open(buf,'wb') as w:w.setnchannels(1);w.setsampwidth(2);w.setframerate(8000);w.writeframes(bytes(1600))
-    r=self.c.post(path,files={'file':('test.wav',buf.getvalue())},headers=self.h);self.assertEqual(r.status_code,201,r.text)
+    with wave.open(buf,'wb') as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(bytes(1600))
+    r=self.c.post(path,files={'file':('test.wav',buf.getvalue())},headers=self.h)
+    self.assertEqual(r.status_code,201,r.text)
     self.assertEqual(self.c.post(path+'/'+r.json()['id']+'/transcribe',json={'language':'en'},headers=self.h).status_code,403)
-    self.consent(cid,'media',False);self.assertFalse(self.c.get('/cases/'+cid+'/consents').json()['media'])
+    self.consent(cid,'media',False)
+    self.assertFalse(self.c.get('/cases/'+cid+'/consents').json()['media'])
  def test_external_consent_and_offline_provider(self):
     cid=self.new_case()
     self.assertEqual(self.c.post(f'/cases/{cid}/analyse',json={'external':True},headers=self.h).status_code,403)
-    self.consent(cid,'external_ai');r=self.post(f'/cases/{cid}/analyse',{'external':True});self.assertEqual(r['mode'],'offline')
-    self.consent(cid,'external_ai',False);self.assertEqual(self.c.post(f'/cases/{cid}/analyse',json={'external':True},headers=self.h).status_code,403)
+    self.consent(cid,'external_ai')
+    r=self.post(f'/cases/{cid}/analyse',{'external':True})
+    self.assertEqual(r['mode'],'offline')
+    self.consent(cid,'external_ai',False)
+    self.assertEqual(self.c.post(f'/cases/{cid}/analyse',json={'external':True},headers=self.h).status_code,403)
  def test_interview(self):
-    cid=self.new_case();i=self.post(f'/cases/{cid}/interviews',{'title':'Interview'},201)['id']
+    cid=self.new_case()
+    i=self.post(f'/cases/{cid}/interviews',{'title':'Interview'},201)['id']
     t=self.post(f'/cases/{cid}/interviews/{i}/turns',{'question':'What happened?','answer':'I was at work','speaker':'A'})
-    r=self.c.get(f'/cases/{cid}/interviews/{i}').json();self.assertEqual(r['turns'][0]['claim_id'],t['claim_id']);self.assertEqual(self.c.get(f'/cases/{cid}/report').json()['summary']['claim_count'],1)
+    r=self.c.get(f'/cases/{cid}/interviews/{i}').json()
+    self.assertEqual(r['turns'][0]['claim_id'],t['claim_id'])
+    self.assertEqual(self.c.get(f'/cases/{cid}/report').json()['summary']['claim_count'],1)
  def test_v3_interview_briefing_and_suggestions(self):
-    cid=self.new_case();root=f'/cases/{cid}/interviews'
+    cid=self.new_case()
+    root=f'/cases/{cid}/interviews'
     iid=self.post(root,{'title':'Test session','objective':'Clarify delivery time','context':'Synthetic delivery log','mode':'video'},201)['id']
     path=root+'/'+iid
     self.assertEqual(self.c.get(path).json()['objective'],'Clarify delivery time')
-    before=self.c.get(path+'/suggestions?language=en').json();self.assertEqual(before['mode'],'local_rules')
+    before=self.c.get(path+'/suggestions?language=en').json()
+    self.assertEqual(before['mode'],'local_rules')
     t=self.post(path+'/turns',{'question':'When was it delivered?','answer':'I am not sure','speaker':'A'})
     after=self.c.get(path+'/suggestions?language=en').json()
     self.assertEqual(after['latest_turn_id'],t['id'])
@@ -158,11 +215,15 @@ class Integration(unittest.TestCase):
     self.assertEqual(self.c.get(f'/cases/{other}/interviews/{iid}/suggestions').status_code,404)
  def test_v3_local_acoustic_analysis(self):
     import shutil,wave,math
-    if not shutil.which('ffmpeg'):self.skipTest('FFmpeg unavailable')
-    cid=self.new_case();self.consent(cid,'media')
+    if not shutil.which('ffmpeg'):
+        self.skipTest('FFmpeg unavailable')
+    cid=self.new_case()
+    self.consent(cid,'media')
     buf=io.BytesIO()
     with wave.open(buf,'wb') as w:
-        w.setnchannels(1);w.setsampwidth(2);w.setframerate(8000)
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
         w.writeframes(b''.join(struct.pack('<h',int(10000*math.sin(2*math.pi*200*n/8000))) for n in range(8000)))
     uploaded=self.c.post(f'/cases/{cid}/evidence',files={'file':('test.wav',buf.getvalue())},headers=self.h)
     self.assertEqual(uploaded.status_code,201,uploaded.text)
@@ -175,18 +236,23 @@ class Integration(unittest.TestCase):
     self.assertEqual(self.c.post(uri,json={},headers=self.h).status_code,403)
  def test_v31_recording_link_video_and_observations(self):
     import subprocess,shutil
-    if not shutil.which('ffmpeg'):self.skipTest('FFmpeg unavailable')
-    cid=self.new_case();other=self.new_case()
+    if not shutil.which('ffmpeg'):
+        self.skipTest('FFmpeg unavailable')
+    cid=self.new_case()
+    other=self.new_case()
     i=self.post(f'/cases/{cid}/interviews',{'title':'Synthetic visual session','objective':'Check source'},201)['id']
-    self.consent(cid,'media');self.consent(other,'media')
+    self.consent(cid,'media')
+    self.consent(other,'media')
     with tempfile.TemporaryDirectory() as t:
         f=Path(t)/'video.mp4'
         subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=c=blue:s=160x120:r=10','-t','2','-c:v','mpeg4',str(f)],check=True)
         data=f.read_bytes()
     fail=self.c.post(f'/cases/{other}/evidence?interview_id={i}',files={'file':('video.mp4',data)},headers=self.h)
     self.assertEqual(fail.status_code,404)
-    upload=self.c.post(f'/cases/{cid}/evidence?interview_id={i}&recording_role=baseline',files={'file':('video.mp4',data)},headers=self.h);self.assertEqual(upload.status_code,201,upload.text)
-    eid=upload.json()['id'];root=f'/cases/{cid}/evidence/{eid}'
+    upload=self.c.post(f'/cases/{cid}/evidence?interview_id={i}&recording_role=baseline',files={'file':('video.mp4',data)},headers=self.h)
+    self.assertEqual(upload.status_code,201,upload.text)
+    eid=upload.json()['id']
+    root=f'/cases/{cid}/evidence/{eid}'
     result=self.post(root+'/vision',{})
     self.assertGreaterEqual(result['sampled_frames'],3)
     self.assertTrue(all(a['frame_change_percent']==0 for a in result['frames'][1:]))
@@ -200,16 +266,25 @@ class Integration(unittest.TestCase):
     self.assertEqual(self.c.post(root+'/vision',headers=self.h,json={}).status_code,403)
  def test_v31_provider_diarization_and_ai_questions(self):
     import wave
-    cid=self.new_case();self.consent(cid,'media');self.consent(cid,'external_ai')
+    cid=self.new_case()
+    self.consent(cid,'media')
+    self.consent(cid,'external_ai')
     iid=self.post(f'/cases/{cid}/interviews',{'title':'Synthetic interview','objective':'Check time'},201)['id']
     buf=io.BytesIO()
-    with wave.open(buf,'wb') as w:w.setnchannels(1);w.setsampwidth(2);w.setframerate(8000);w.writeframes(bytes(1600))
+    with wave.open(buf,'wb') as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(bytes(1600))
     r=self.c.post(f'/cases/{cid}/evidence?interview_id={iid}',files={'file':('test.wav',buf.getvalue())},headers=self.h)
-    self.assertEqual(r.status_code,201,r.text);eid=r.json()['id']
+    self.assertEqual(r.status_code,201,r.text)
+    eid=r.json()['id']
     with patch('app.media.transcribe',return_value={'text':'Synthetic response','segments':[{'speaker':'A','start':0,'end':.1,'text':'Synthetic response'}]}):
-        r=self.post(f'/cases/{cid}/evidence/{eid}/diarize',{'language':'en'});self.assertEqual(r['segments'][0]['speaker'],'A')
+        r=self.post(f'/cases/{cid}/evidence/{eid}/diarize',{'language':'en'})
+        self.assertEqual(r['segments'][0]['speaker'],'A')
     with patch('app.brain.provider',return_value={'mode':'provider','suggestions':{'questions':[{'text':'What do you remember?','refs':[]}]}}):
-        r=self.post(f'/cases/{cid}/interviews/{iid}/ai-questions',{'language':'en'});self.assertEqual(r['suggestions'][0]['question'],'What do you remember?')
+        r=self.post(f'/cases/{cid}/interviews/{iid}/ai-questions',{'language':'en'})
+        self.assertEqual(r['suggestions'][0]['question'],'What do you remember?')
     self.consent(cid,'external_ai',False)
     self.assertEqual(self.c.post(f'/cases/{cid}/evidence/{eid}/diarize',json={'language':'en'},headers=self.h).status_code,403)
     self.assertEqual(self.c.post(f'/cases/{cid}/interviews/{iid}/ai-questions',json={'language':'en'},headers=self.h).status_code,403)
@@ -217,7 +292,9 @@ class Integration(unittest.TestCase):
     import asyncio
     from contextlib import asynccontextmanager
     from starlette.websockets import WebSocketDisconnect
-    cid=self.new_case();self.consent(cid,'media');self.consent(cid,'external_ai')
+    cid=self.new_case()
+    self.consent(cid,'media')
+    self.consent(cid,'external_ai')
     iid=self.post(f'/cases/{cid}/interviews',{'title':'Live test','objective':'Verify synthetic stream'},201)['id']
     path=f'/cases/{cid}/interviews/{iid}/live-transcription'
     forwarded=[]
@@ -227,17 +304,21 @@ class Integration(unittest.TestCase):
             self.events.put_nowait(json.dumps({'type':'session.created'}))
             self.n=0
         async def send(self,raw):
-            event=json.loads(raw);forwarded.append(event)
+            event=json.loads(raw)
+            forwarded.append(event)
             if event['type']=='session.update':
                 await self.events.put(json.dumps({'type':'session.updated'}))
             if event['type']=='input_audio_buffer.commit':
-                self.n+=1; iid='mock-'+str(self.n)
+                self.n+=1
+                iid='mock-'+str(self.n)
                 for response in [{'type':'conversation.item.input_audio_transcription.delta','item_id':iid,'delta':'Synthetic'}, {'type':'input_audio_buffer.committed','item_id':iid},{'type':'conversation.item.input_audio_transcription.completed','item_id':iid,'transcript':'Synthetic only'}]:
                     await self.events.put(json.dumps(response))
-        async def recv(self):return await self.events.get()
+        async def recv(self):
+            return await self.events.get()
     @asynccontextmanager
     async def fake(key,safety_id):
-        self.assertEqual(key,'test-key');yield FakeProvider()
+        self.assertEqual(key,'test-key')
+        yield FakeProvider()
     with patch.dict(os.environ,{'OPENAI_API_KEY':'test-key'}),patch('app.live_transcription.connect_provider',fake):
         with self.c.websocket_connect(path,headers={'origin':'http://testserver'}) as ws:
             ws.send_json({'type':'start','csrf':self.me['csrf'],'language':'both'})
@@ -246,8 +327,10 @@ class Integration(unittest.TestCase):
             ws.send_json({'type':'commit'})
             seen=[]
             while 'completed' not in seen:
-                message=ws.receive_json();seen.append(message['type'])
-            self.assertIn('delta',seen);self.assertIn('committed',seen)
+                message=ws.receive_json()
+                seen.append(message['type'])
+            self.assertIn('delta',seen)
+            self.assertIn('committed',seen)
             ws.send_json({'type':'stop'})
             self.assertEqual(ws.receive_json()['type'],'finishing')
             self.assertEqual(ws.receive_json()['type'],'finished')
@@ -263,7 +346,8 @@ class Integration(unittest.TestCase):
             self.assertEqual(ws.receive_json()['type'],'error')
         self.consent(cid,'external_ai',True)
         with self.assertRaises(WebSocketDisconnect):
-            with self.c.websocket_connect(path,headers={'origin':'https://untrusted.invalid'}):pass
+            with self.c.websocket_connect(path,headers={'origin':'https://untrusted.invalid'}):
+                pass
         self.consent(cid,'external_ai',False)
         with self.c.websocket_connect(path,headers={'origin':'http://testserver'}) as ws:
             ws.send_json({'type':'start','csrf':self.me['csrf'],'language':'sw'})
@@ -277,8 +361,12 @@ class Integration(unittest.TestCase):
                 ws.send_json({'type':'start','csrf':token,'language':'en'})
                 self.assertEqual(ws.receive_json()['type'],'error')
  def test_chat_and_retrieval(self):
-    cid=self.new_case();i=self.post('/api/chats',{'case_id':cid,'title':'Research'},201)['id'];r=self.post(f'/api/chats/{i}/messages',{'text':'How does evidence integrity work?','language':'en'})
-    self.assertTrue(r['references']);self.assertIn('Local knowledge retrieval',r['text']);self.assertEqual(len(self.c.get('/api/chats/'+i).json()['messages']),2)
+    cid=self.new_case()
+    i=self.post('/api/chats',{'case_id':cid,'title':'Research'},201)['id']
+    r=self.post(f'/api/chats/{i}/messages',{'text':'How does evidence integrity work?','language':'en'})
+    self.assertTrue(r['references'])
+    self.assertIn('Local knowledge retrieval',r['text'])
+    self.assertEqual(len(self.c.get('/api/chats/'+i).json()['messages']),2)
     self.assertEqual(self.c.delete('/api/chats/'+i,headers=self.h).status_code,204)
  def test_knowledge_approval(self):
     word='uniquealpineknowledge'+S.uid()[:6]
@@ -289,12 +377,17 @@ class Integration(unittest.TestCase):
     self.post('/api/knowledge/'+i+'/status',{'status':'retired'})
     self.assertFalse(any(x['source_id']==i for x in self.c.get('/api/knowledge/search/query',params={'q':word}).json()))
  def test_evaluation(self):
-    r=self.post('/api/admin/evaluate',{});self.assertEqual(r['passed'],r['total']);self.assertTrue(self.c.get('/api/admin/audit').json())
+    r=self.post('/api/admin/evaluate',{})
+    self.assertEqual(r['passed'],r['total'])
+    self.assertTrue(self.c.get('/api/admin/audit').json())
  def test_provider_validation(self):
     class Resp:
-        def __init__(self,p):self.p=p
-        def __enter__(self):return io.StringIO(json.dumps({'choices':[{'message':{'content':json.dumps(self.p)}}]}))
-        def __exit__(self,*args):pass
+        def __init__(self,p):
+            self.p=p
+        def __enter__(self):
+            return io.StringIO(json.dumps({'choices':[{'message':{'content':json.dumps(self.p)}}]}))
+        def __exit__(self,*args):
+            pass
     valid={'observations':[{'text':'Statement recorded.','refs':['A']}],'alternative_explanations':[],'questions':[]}
     with patch.dict(os.environ,{'OPENAI_API_KEY':'fake'}),patch('urllib.request.urlopen',return_value=Resp(valid)):
         self.assertEqual(brain.provider({}, {'A'})['mode'],'provider')
@@ -302,7 +395,8 @@ class Integration(unittest.TestCase):
     with patch.dict(os.environ,{'OPENAI_API_KEY':'fake'}),patch('urllib.request.urlopen',return_value=Resp(invalid)):
         self.assertEqual(brain.provider({}, {'A'})['mode'],'unavailable')
  def test_viewer_share_and_revoke(self):
-    cid=self.new_case();name='viewer-'+S.uid()[:8]
+    cid=self.new_case()
+    name='viewer-'+S.uid()[:8]
     v=self.post('/api/admin/users',{'username':name,'password':'viewer-password-long','role':'viewer'},201)
     self.post('/cases/'+cid+'/access',{'username':name})
     with TestClient(app) as c:
@@ -317,44 +411,63 @@ class Integration(unittest.TestCase):
     i=self.post('/api/knowledge',data,201)['id']
     self.post('/api/knowledge/'+i+'/status',{'status':'approved'})
     r=self.c.put('/api/knowledge/'+i,json={**data,'content':'Revised source about a changed synthetic concept.'},headers=self.h)
-    self.assertEqual(r.status_code,200,r.text);self.assertEqual(r.json()['status'],'pending')
-    versions=self.c.get('/api/knowledge/'+i+'/versions').json();self.assertTrue(len(versions)>=2)
+    self.assertEqual(r.status_code,200,r.text)
+    self.assertEqual(r.json()['status'],'pending')
+    versions=self.c.get('/api/knowledge/'+i+'/versions').json()
+    self.assertTrue(len(versions)>=2)
     self.post('/api/knowledge/'+i+'/restore/'+versions[0]['id'],{})
     self.assertEqual(self.c.get('/api/knowledge/'+i).json()['content'],data['content'])
  def test_draft_claim_extraction_and_stale_report(self):
-    cid=self.new_case();path='/cases/'+cid+'/evidence'
+    cid=self.new_case()
+    path='/cases/'+cid+'/evidence'
     r=self.c.post(path,files={'file':('note.txt',b'This is one reported statement. Another sentence is available.')},headers=self.h)
     self.assertEqual(r.status_code,201,r.text)
-    drafts=self.c.get(path+'/'+r.json()['id']+'/drafts').json();self.assertEqual(len(drafts),2)
+    drafts=self.c.get(path+'/'+r.json()['id']+'/drafts').json()
+    self.assertEqual(len(drafts),2)
     self.post('/cases/'+cid+'/analyse',{})
     self.assertFalse(self.c.get('/cases/'+cid+'/report').json()['latest_analysis']['stale'])
     self.claim(cid,'New evidence statement')
     self.assertTrue(self.c.get('/cases/'+cid+'/report').json()['latest_analysis']['stale'])
  def test_user_mfa(self):
-    name='mfa-'+S.uid()[:10];self.post('/api/admin/users',{'username':name,'password':'mfa-password-long','role':'analyst'},201)
+    name='mfa-'+S.uid()[:10]
+    self.post('/api/admin/users',{'username':name,'password':'mfa-password-long','role':'analyst'},201)
     with TestClient(app) as c:
-        c.post('/api/auth/login',json={'username':name,'password':'mfa-password-long'});h={'X-CSRF-Token':c.get('/api/auth/me').json()['csrf']}
-        secret=c.post('/api/auth/mfa/start',headers=h,json={}).json()['secret'];key=base64.b32decode(secret+'='*((8-len(secret)%8)%8))
-        hh=hmac.new(key,struct.pack('>Q',int(time.time()//30)),hashlib.sha1).digest();o=hh[-1]&15;code=str((struct.unpack('>I',hh[o:o+4])[0]&0x7fffffff)%1000000).zfill(6)
-        self.assertEqual(c.post('/api/auth/mfa/confirm',headers=h,json={'code':code}).status_code,200);c.post('/api/auth/logout',headers=h);c.cookies.clear()
+        c.post('/api/auth/login',json={'username':name,'password':'mfa-password-long'})
+        h={'X-CSRF-Token':c.get('/api/auth/me').json()['csrf']}
+        secret=c.post('/api/auth/mfa/start',headers=h,json={}).json()['secret']
+        key=base64.b32decode(secret+'='*((8-len(secret)%8)%8))
+        hh=hmac.new(key,struct.pack('>Q',int(time.time()//30)),hashlib.sha1).digest()
+        o=hh[-1]&15
+        code=str((struct.unpack('>I',hh[o:o+4])[0]&0x7fffffff)%1000000).zfill(6)
+        self.assertEqual(c.post('/api/auth/mfa/confirm',headers=h,json={'code':code}).status_code,200)
+        c.post('/api/auth/logout',headers=h)
+        c.cookies.clear()
         self.assertEqual(c.post('/api/auth/login',json={'username':name,'password':'mfa-password-long'}).status_code,401)
         self.assertEqual(c.post('/api/auth/login',json={'username':name,'password':'mfa-password-long','otp':code}).status_code,200)
 
  def test_enterprise_tenants_units_registration_and_payments(self):
-    prefix='ent'+S.uid()[:8];pw='enterprise-test-secret'
+    prefix='ent'+S.uid()[:8]
+    pw='enterprise-test-secret'
     def org(suffix):
         name=prefix+suffix
         payload={'name':name,'kind':'company','contact':'fictional@example.invalid','username':name,'password':pw}
         oid=self.post('/api/commercial/organizations',payload,201)['id']
-        pending=TestClient(app);self.assertEqual(pending.post('/api/auth/login',json={'username':name,'password':pw}).status_code,401)
+        pending=TestClient(app)
+        self.assertEqual(pending.post('/api/auth/login',json={'username':name,'password':pw}).status_code,401)
         self.post_status(oid,'active')
         return oid,name
     def login(name):
-        c=TestClient(app);self.assertEqual(c.post('/api/auth/login',json={'username':name,'password':pw}).status_code,200)
-        return c,{'X-CSRF-Token':c.get('/api/auth/me').json()['csrf']}
+        c=TestClient(app)
+        self.assertEqual(c.post('/api/auth/login',json={'username':name,'password':pw}).status_code,200)
+        return c,self.accept(c)
     def post(c,h,path,data,status=201):
-        r=c.post(path,json=data,headers=h);self.assertEqual(r.status_code,status,r.text);return r.json()
-    a,an=org('a');b,bn=org('b');ca,ha=login(an);cb,hb=login(bn)
+        r=c.post(path,json=data,headers=h)
+        self.assertEqual(r.status_code,status,r.text)
+        return r.json()
+    a,an=org('a')
+    b,bn=org('b')
+    ca,ha=login(an)
+    cb,hb=login(bn)
     branch=post(ca,ha,'/api/workspace/branches',{'name':'Dar'})['id']
     other_branch=post(ca,ha,'/api/workspace/branches',{'name':'Tanga'})['id']
     dept=post(ca,ha,'/api/workspace/departments',{'name':'Operations','branch_id':branch})['id']
@@ -363,7 +476,8 @@ class Integration(unittest.TestCase):
     def member(suffix,role,branch_id=None,department_id=None):
         name=prefix+suffix
         i=post(ca,ha,'/api/workspace/members',{'username':name,'password':pw,'org_role':role,'branch_id':branch_id,'department_id':department_id})['id']
-        c,h=login(name);return i,c,h
+        c,h=login(name)
+        return i,c,h
     manager,cm,hm=member('manager','branch_manager',branch)
     analyst,cu,hu=member('analyst','investigator',branch,dept)
     reviewer,cv,hv=member('reviewer','reviewer',branch,dept)
@@ -389,6 +503,9 @@ class Integration(unittest.TestCase):
     post(cu,hu,'/cases/'+caseid+'/access',{'username':prefix+'reviewer'},200)
     self.assertEqual(cv.get('/cases/'+caseid).status_code,200)
     post(cv,hv,'/cases/'+caseid+'/claims',{'text':'bad','source':'test'},403)
+    made=post(cu,hu,'/cases/'+caseid+'/claims',{'text':'Fictional statement','source':'test'})['id']
+    self.assertEqual(post(cv,hv,f'/cases/{caseid}/claims/{made}/review',{'status':'supported','reason':'Checked record'},200)['review_status'],'supported')
+    post(cv,hv,f'/cases/{caseid}/evidence/{eid}/review',{'status':'verified','reason':'Checked file'},200)
     post(ca,ha,'/cases/'+caseid+'/assign',{'user_id':analyst},200)
     self.assertEqual(ca.get('/api/admin/users').status_code,403)
     self.assertEqual(cb.get('/api/commercial/organizations').status_code,403)
@@ -403,7 +520,8 @@ class Integration(unittest.TestCase):
     self.post_status(a,'suspended')
     self.assertEqual(cu.get('/cases').status_code,401)
     self.assertEqual(cb.get('/cases').status_code,200)
-    for c in (ca,cb,cm,cu,cv):c.close()
+    for c in (ca,cb,cm,cu,cv):
+        c.close()
  def post_status(self,oid,status):
     r=self.c.patch('/api/commercial/organizations/'+oid,json={'status':status,'plan':'Business'},headers=self.h)
     self.assertEqual(r.status_code,200,r.text)
@@ -411,39 +529,143 @@ class Integration(unittest.TestCase):
     from openpyxl import Workbook
     cid=self.post('/cases',{'title':'Fictional background','description':'Long text '*2100,'objective':'Check invoice'},201)['id']
     self.assertEqual(len(self.c.get('/cases/'+cid).json()['description']),20999)
-    w=Workbook();w.active.append(['Synthetic item',123]);buf=io.BytesIO();w.save(buf)
+    w=Workbook()
+    w.active.append(['Synthetic item',123])
+    buf=io.BytesIO()
+    w.save(buf)
     r=self.c.post('/cases/'+cid+'/evidence',headers=self.h,files={'file':('records.xlsx',buf.getvalue(),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')})
     self.assertEqual(r.status_code,201,r.text)
-    eid=r.json()['id'];self.assertIn('Synthetic item',self.c.get('/cases/'+cid+'/evidence/'+eid).json()['content'])
+    eid=r.json()['id']
+    self.assertIn('Synthetic item',self.c.get('/cases/'+cid+'/evidence/'+eid).json()['content'])
     result=self.post('/cases/'+cid+'/analyse',{})
     self.assertIn('background-'+cid,result['references'])
     self.assertFalse(self.c.get('/cases/'+cid+'/report').json()['latest_analysis']['stale'])
-    with S.db() as d:self.assertTrue(d.one('SELECT description FROM cases WHERE id=?',(cid,))['description'].startswith('enc:'))
+    with S.db() as d:
+        self.assertTrue(d.one('SELECT description FROM cases WHERE id=?',(cid,))['description'].startswith('enc:'))
     self.assertEqual(self.c.patch('/cases/'+cid,json={'title':'Updated','description':'Different background'},headers=self.h).status_code,200)
     self.assertTrue(self.c.get('/cases/'+cid+'/report').json()['latest_analysis']['stale'])
- def test_public_registration_approval_expiry(self):
-    name='public'+S.uid()[:10];pw='test-signup-password'
+ def test_access_request_approval_and_expiry(self):
+    name='public'+S.uid()[:10]
+    pw='test-signup-password'
+    ask={'name':'Fictional individual','kind':'individual','contact':'fake@example.invalid','purpose':'Fictional professional interviews','terms':True}
     with TestClient(app) as c:
-        r=c.post('/api/register',json={'name':'Fictional individual','kind':'individual','contact':'fake@example.invalid','username':name,'password':pw})
-        self.assertEqual(r.status_code,201,r.text);oid=r.json()['id']
+        self.assertEqual(c.post('/api/register',json={}).status_code,404)
+        self.assertEqual(c.post('/api/access-requests',json={**ask,'terms':False}).status_code,422)
+        self.assertEqual(c.post('/api/access-requests',json={**ask,'kind':'company'}).status_code,422)
+        self.assertEqual(c.post('/api/access-requests',json=ask).status_code,201)
+        self.assertEqual(c.get('/api/commercial/requests').status_code,401)
+        row=self.c.get('/api/commercial/requests').json()[0]
+        self.assertEqual(row['contact'],ask['contact'])
+        with S.db() as d:
+            self.assertTrue(d.one('SELECT contact FROM demo_requests WHERE id=?',(row['id'],))['contact'].startswith('enc:'))
+        oid=self.post('/api/commercial/organizations',{'name':ask['name'],'kind':'individual','contact':ask['contact'],'username':name,'password':pw},201)['id']
+        self.assertEqual(self.c.patch('/api/commercial/requests/'+row['id'],json={'status':'approved'},headers=self.h).status_code,200)
         self.assertEqual(c.post('/api/auth/login',json={'username':name,'password':pw}).status_code,401)
         self.post_status(oid,'active')
         self.assertEqual(c.post('/api/auth/login',json={'username':name,'password':pw}).status_code,200)
+        h=self.accept(c)
         self.assertEqual(c.get('/api/workspace').json()['organization']['id'],oid)
+        self.assertEqual(c.post('/api/workspace/members',json={'username':name+'x','password':pw,'org_role':'analyst'},headers=h).status_code,403)
+        # Platform staff can recover the customer's administrator; the customer can see that it happened.
+        owner=self.c.get(f'/api/commercial/organizations/{oid}/members').json()[0]['id']
+        self.post(f'/api/commercial/organizations/{oid}/members/{owner}/reset',{'password':'recovered-password'})
+        self.assertEqual(c.get('/cases').status_code,401)
+        self.assertEqual(c.post('/api/auth/login',json={'username':name,'password':'recovered-password'}).status_code,200)
+        self.assertIn('password_reset_by_platform',[x['action'] for x in c.get('/api/workspace/audit').json()])
         r=self.c.patch('/api/commercial/organizations/'+oid,json={'status':'active','plan':'Personal','expires_on':'2000-01-01'},headers=self.h)
         self.assertEqual(r.status_code,200,r.text)
         self.assertEqual(c.get('/cases').status_code,401)
-        self.assertEqual(c.post('/api/auth/login',json={'username':name,'password':pw}).status_code,401)
+ def test_own_password_and_rate_limits(self):
+    name='pw-'+S.uid()[:10]
+    self.post('/api/admin/users',{'username':name,'password':'first-password-long','role':'analyst'},201)
+    with TestClient(app) as c, patch.dict(os.environ,{'HLD_TRUST_PROXY':'1'}):
+        login=lambda pw,ip:c.post('/api/auth/login',json={'username':name,'password':pw},headers={'X-Real-IP':ip}).status_code
+        self.assertEqual(login('first-password-long','203.0.113.1'),200)
+        h={'X-CSRF-Token':c.get('/api/auth/me').json()['csrf']}
+        change=lambda old:c.post('/api/auth/password',json={'current_password':old,'password':'second-password-long'},headers=h).status_code
+        self.assertEqual(change('wrong'),422)
+        self.assertEqual(change('first-password-long'),200)
+        for _ in range(8):
+            self.assertEqual(login('guess','203.0.113.2'),401)
+        self.assertEqual(login('guess','203.0.113.2'),429)
+        self.assertEqual(login('second-password-long','203.0.113.3'),200)
+ def test_statements_sealed_and_legacy_upgraded(self):
+    cid=self.new_case()
+    i=self.post(f'/cases/{cid}/interviews',{'title':'Sealed','objective':'Secret objective'},201)['id']
+    self.post(f'/cases/{cid}/interviews/{i}/turns',{'question':'Private question?','answer':'Private answer','speaker':'Asha'})
+    with S.db() as d:
+        d.run('INSERT INTO claims(id,case_id,text,source,review_status,created_at) VALUES(?,?,?,?,?,?)',('legacy-'+cid,cid,'Old plain statement','Old note','unverified',S.now()))
+        S.seal_existing(d)
+        for t,cols in {'claims':('text','source'),'turns':('question','answer')}.items():
+            for row in d.all(f'SELECT * FROM {t}'):
+                self.assertTrue(all(row[k].startswith('enc:') for k in cols))
+    texts=[x['text'] for x in self.c.get(f'/cases/{cid}/report').json()['claims']]
+    self.assertEqual(sorted(texts),['Old plain statement','Private answer'])
+    self.assertEqual(self.c.get(f'/cases/{cid}/interviews').json()[0]['objective'],'Secret objective')
+ def test_closed_case_is_read_only(self):
+    cid=self.new_case()
+    a=self.claim(cid,'Recorded before closing')
+    self.consent(cid,'media')
+    self.assertEqual(self.c.patch('/cases/'+cid,json={'title':'Done','state':'closed'},headers=self.h).status_code,200)
+    self.post(f'/cases/{cid}/claims',{'text':'late','source':'x'},409)
+    self.post(f'/cases/{cid}/claims/{a["id"]}/review',{'status':'supported','reason':'late review'},409)
+    self.assertEqual(self.c.post(f'/cases/{cid}/evidence',files={'file':('a.txt',b'late')},headers=self.h).status_code,409)
+    self.assertEqual(self.c.patch('/cases/'+cid,json={'title':'Renamed','state':'closed'},headers=self.h).status_code,409)
+    self.consent(cid,'media',False)
+    self.assertEqual(self.c.get(f'/cases/{cid}/report').status_code,200)
+    self.assertEqual(self.c.patch('/cases/'+cid,json={'title':'Again','state':'open'},headers=self.h).status_code,200)
+    self.claim(cid,'After reopening')
+ def test_playback_ranges_retry_and_download_links(self):
+    import wave
+    cid=self.new_case()
+    self.consent(cid,'media')
+    i=self.post(f'/cases/{cid}/interviews',{'title':'Clip'},201)['id']
+    buf=io.BytesIO()
+    with wave.open(buf,'wb') as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(bytes(1600))
+    data=buf.getvalue()
+    send=lambda:self.c.post(f'/cases/{cid}/evidence?interview_id={i}',files={'file':('a.wav',data)},headers=self.h).json()['id']
+    eid=send()
+    self.assertEqual(send(),eid)
+    play=lambda r:self.c.get(f'/cases/{cid}/evidence/{eid}/play',headers={'Range':r})
+    self.assertEqual((play('bytes=0-1').status_code,play('bytes=0-1').content),(206,data[:2]))
+    self.assertEqual(play('bytes=-5').content,data[-5:])
+    self.assertEqual(play('bytes=10-').headers['content-range'],f'bytes 10-{len(data)-1}/{len(data)}')
+    self.assertEqual(play(f'bytes={len(data)}-').status_code,416)
+    link=self.post('/api/downloads',{'kind':'evidence','case_id':cid,'item_id':eid},201)['path']
+    self.post('/api/downloads',{'kind':'evidence','case_id':'other','item_id':eid},404)
+    with TestClient(app) as phone:
+        self.assertEqual(phone.get(link).content,data)
+        self.assertEqual(phone.get(link).status_code,404)
+        for kind in ('case_report','interview_report','interview_data'):
+            r=phone.get(self.post('/api/downloads',{'kind':kind,'case_id':cid,'item_id':i},201)['path'])
+            self.assertEqual(r.status_code,200)
+            self.assertIn('attachment',r.headers['content-disposition'])
+ def test_conflict_rules_context(self):
+    c=lambda i,t,s='A',d='2026-12-01':{'id':i,'text':t,'speaker':s,'event_date':d}
+    found=lambda a,b:len(brain.candidates([a,b])[1])
+    self.assertEqual(found(c('1','Niliondoka ofisini 17:00'),c('2','Nilifika nyumbani 16:30')),1)
+    self.assertEqual(found(c('1','I left the office at 17:00'),c('2','I arrived home at 16:30','B')),0)
+    self.assertEqual(found(c('1','I left the office at 17:00'),c('2','I arrived home at 16:30','A','2026-12-02')),0)
+    self.assertEqual(found(c('1','I was there'),c('2',"I wasn't there")),1)
  def test_public_home_login_download_routes(self):
     from app import mobile_updates
     with TestClient(app) as c:
         front=c.get('/')
         self.assertEqual(front.status_code,200)
-        self.assertIn('Every answer.',front.text)
+        self.assertNotIn('Every answer.',front.text)
+        self.assertNotIn('loginVisualSub',front.text)
+        self.assertIn('id="loginDownload"',front.text)
         self.assertIn('id="loginForm"',front.text)
         self.assertIn('href="/about"',front.text)
-        self.assertIn('href="/get-app"',front.text)
-        self.assertIn('/login?register=1',c.get('/about').text)
+        self.assertIn('href="/about#download"',front.text)
+        self.assertIn('id="androidDownload"',c.get('/about').text)
+        self.assertIn('id="iosDownload"',c.get('/about').text)
+        self.assertNotIn('Take your workspace with you.',c.get('/about').text)
+        self.assertIn('/login?demo=1',c.get('/about').text)
         self.assertNotIn('id="loginForm"',c.get('/about').text)
         self.assertIn('id="loginForm"',c.get('/login').text)
         self.assertEqual(c.get('/assets/public.css').status_code,200)
@@ -457,7 +679,9 @@ class Integration(unittest.TestCase):
             self.assertEqual(c.get('/get-app',follow_redirects=False).headers['location'],'/download/android')
             for platform in ('android','ios'):
                 r=c.get('/download/'+platform,follow_redirects=False)
-                self.assertEqual(r.status_code,303);self.assertEqual(r.headers['location'],stable[platform]['url'])
+                self.assertEqual(r.status_code,303)
+                self.assertEqual(r.headers['location'],stable[platform]['url'])
         with patch.object(mobile_updates,'latest',return_value={'status':'unavailable','android':None,'ios':None}):
             self.assertEqual(c.get('/download/ios').status_code,404)
-if __name__=='__main__':unittest.main()
+if __name__=='__main__':
+    unittest.main()

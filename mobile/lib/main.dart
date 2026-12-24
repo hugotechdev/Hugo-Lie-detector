@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart'; // ignore: deprecated_member_use
 import 'package:file_selector/file_selector.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -28,8 +28,8 @@ class TruthApp extends StatelessWidget {
   const TruthApp({super.key});
   @override
   Widget build(BuildContext context) => MaterialApp(
-    debugShowCheckedModeBanner: false, title: 'Hugo Lie Detector',
-    theme: ThemeData(useMaterial3: true, colorSchemeSeed: const Color(0xff779ce0), brightness: Brightness.dark),
+    debugShowCheckedModeBanner: false, title: 'HUGO Interview Intelligence',
+    theme: ThemeData(useMaterial3: true, colorSchemeSeed: const Color(0xff8c8aef), brightness: Brightness.dark),
     home: const Workspace(),
   );
 }
@@ -41,8 +41,7 @@ class Workspace extends StatefulWidget {
 class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   WebViewController? controller;
   Uri? home, updateUrl;
-  String? updateVersion, error;
-  String installed = '';
+  String? error;
   int progress = 0;
   bool checking = false;
   Timer? timer;
@@ -58,7 +57,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     home = uri.resolve('/login');
     controller = WebViewController(onPermissionRequest: handlePermission)
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..setBackgroundColor(const Color(0xff0b1222))
+      ..setBackgroundColor(const Color(0xff00072c))
       ..setNavigationDelegate(NavigationDelegate(
         onProgress: (value) { if (mounted) setState(() => progress = value); },
         onPageStarted: (_) { if (mounted) setState(() => error = null); },
@@ -69,6 +68,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
           return NavigationDecision.navigate;
         },
       ))
+      ..addJavaScriptChannel('HugoApp', onMessageReceived: (message) => openDownload(message.message))
       ..loadRequest(home!);
     final platform = controller?.platform;
     if (platform is AndroidWebViewController) {
@@ -76,6 +76,13 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     }
     checkUpdate();
     timer = Timer.periodic(const Duration(minutes: 15), (_) => checkUpdate());
+  }
+  // The page asks for a single-use server link; the phone's browser saves the file.
+  Future<void> openDownload(String path) async {
+    if (home == null || !RegExp(r'^/dl/[A-Za-z0-9_-]{20,100}$').hasMatch(path)) return;
+    if (!await launchUrl(home!.resolve(path), mode: LaunchMode.externalApplication) && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not open the download.')));
+    }
   }
   Future<List<String>> selectDocuments(FileSelectorParams params) async {
     try {
@@ -140,15 +147,18 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     }
   }
   @override
-  void dispose() { timer?.cancel(); WidgetsBinding.instance.removeObserver(this); super.dispose(); }
-  Future<void> checkUpdate({bool manual = false}) async {
+  void dispose() {
+    timer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+  Future<void> checkUpdate() async {
     if (checking || home == null) return;
     checking = true;
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
-    String message = 'No new update found';
     try {
       final info = await PackageInfo.fromPlatform();
-      installed = info.version;
+      final installed = info.version;
       final req = await client.getUrl(home!.resolve('/api/mobile/releases'));
       req.followRedirects = false;
       final res = await req.close().timeout(const Duration(seconds: 8));
@@ -156,19 +166,24 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       final data = jsonDecode(await res.transform(utf8.decoder).join().timeout(const Duration(seconds: 8))) as Map<String,dynamic>;
       if (data['status'] != 'ok') throw Exception('Unavailable');
       final item = data[Platform.isAndroid ? 'android' : 'ios'];
-      Uri? link; String? version;
+      Uri? link;
       if (item is Map && item['version'] is String && item['url'] is String) {
         final v = item['version'] as String;
         final u = Uri.tryParse(item['url'] as String);
         final allowed = u != null && u.scheme == 'https' && u.userInfo.isEmpty && !u.hasPort &&
           (Platform.isAndroid ? releaseRepo.isNotEmpty && u.host == 'github.com' && u.path == '/$releaseRepo/releases/download/v$v/Hugo-Lie-Detector.apk'
               : ['apps.apple.com','testflight.apple.com'].contains(u.host));
-        if (allowed && newerVersion(v, installed)) { link = u; version = v; message = 'New update available: $v'; }
+        if (allowed && newerVersion(v, installed)) {
+          link = u;
+        }
       }
-      if (mounted) setState(() { updateUrl = link; updateVersion = version; });
-    } catch (_) { message = 'Could not check updates. Try again later.'; }
-    finally { client.close(force: true); checking = false; }
-    if (manual && mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+      if (mounted) setState(() { updateUrl = link; });
+    } catch (_) {
+      // Preserve the last known update when the network is unavailable.
+    } finally {
+      client.close(force: true);
+      checking = false;
+    }
   }
   Future<void> openUpdate() async {
     final u = updateUrl;
@@ -191,16 +206,12 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     setState(() {error = null; progress = 0;});
     await controller!.loadRequest(home!);
   }
-  Future<void> openBrowser() async {
-    final uri = home;
-    if (uri != null) await launchUrl(uri, mode: LaunchMode.externalApplication);
-  }
   @override
   Widget build(BuildContext context) => Scaffold(
-    backgroundColor: const Color(0xff0b1222),
+    backgroundColor: const Color(0xff00072c),
     body: SafeArea(child: Column(children: [
       if (updateUrl != null) Material(color: const Color(0xff233d72),child: ListTile(
-        dense: true, leading: const Icon(Icons.system_update), title: Text('New update available · $updateVersion'),
+        dense: true, leading: const Icon(Icons.system_update), title: const Text('New update available'),
         trailing: TextButton(onPressed: openUpdate,child: Text(Platform.isAndroid?'Download':'Update')),
       )),
       if (progress < 100 && controller != null && error == null) LinearProgressIndicator(value: progress / 100),
@@ -211,10 +222,6 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
           if (controller != null) ...[const SizedBox(height: 15), FilledButton(onPressed: reload, child: const Text('Retry'))],
         ])))
         : WebViewWidget(controller: controller!)),
-      SizedBox(height: 34, child: Row(mainAxisAlignment: MainAxisAlignment.center,children: [
-        TextButton(onPressed: home == null?null:()=>checkUpdate(manual:true),child: Text(installed.isEmpty?'Check updates':'Updates · v$installed',style:const TextStyle(fontSize:11))),
-        TextButton(onPressed: home == null?null:openBrowser,child: const Text('Open in browser',style:TextStyle(fontSize:11))),
-      ])),
     ])),
   );
 }

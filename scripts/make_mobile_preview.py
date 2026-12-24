@@ -1,7 +1,8 @@
 """Make isolated offline phone preview from production page UI; no backend or microphone."""
 from pathlib import Path
-import base64,json,re,sys
-root=Path(__file__).resolve().parents[1];static=root/'app/static'
+import base64, json, re, sys
+root=Path(__file__).resolve().parents[1]
+static=root/'app/static'
 css=(static/'style.css').read_text()
 # Retain actual app styles, remove the old unused decorative background images from preview.
 css=re.sub(r'url\("data:image/[^"]+"\)', 'none', css)
@@ -9,9 +10,10 @@ if len(sys.argv)>2:
     photo=base64.b64encode(Path(sys.argv[2]).read_bytes()).decode()
     css+='\n.demo-camera{background-image:url("data:image/png;base64,'+photo+'");background-size:100% auto;background-position:center 14%;background-repeat:no-repeat}'
 app=(static/'app.js').read_text().replace('localStorage','demoStorage')
-app=app.replace("if('serviceWorker'in navigator)navigator.serviceWorker.register('/assets/sw.js',{scope:'/'}).catch(()=>{});","")
+app=re.sub(r"if\s*\('serviceWorker'\s+in\s+navigator\)\s*navigator\.serviceWorker\.register\('/assets/sw\.js',\s*\{\s*scope:\s*'/'\s*\}\)\.catch\(\s*\(\)\s*=>\s*\{\}\);","",app)
 # simulation replaces only external effects; same home, setup, consent & studio rendering.
-a=app.index('function recorderPanel(');b=app.index('async function evidenceView()',a)
+a=app.index('function recorderPanel(')
+b=app.index('async function evidenceView()',a)
 app=app[:a]+'''function recorderPanel(cid,c,interviewId=null,mode='audio',onSaved=null){
  if(!c.media||readonly())return null;
  let running=false,ready=false;
@@ -23,7 +25,8 @@ app=app[:a]+'''function recorderPanel(cid,c,interviewId=null,mode='audio',onSave
  return panel(L('Record interview','Rekodi mahojiano'),box('record-status',glyph(mode),box('stack-tight',info,muted(L('No microphone or camera is accessed in this demo.','Mfano huu hautumii maikrofoni wala kamera.')))),box('media-actions',start,stop,save));
 }
 '''+app[b:]
-a=app.index('function liveTranscriptionPanel(');b=app.index('async function interviews()',a)
+a=app.index('function liveTranscriptionPanel(')
+b=app.index('async function interviews()',a)
 app=app[:a]+'''function liveTranscriptionPanel(cid,i,c,answerForm){
  if(!c.media||!c.external_ai||readonly())return null;
  const feed=box('stack');
@@ -31,15 +34,23 @@ app=app[:a]+'''function liveTranscriptionPanel(cid,i,c,answerForm){
 }
 let studioActive=null;
 function focusedStudio(cid,detail,c,answerForm,drawSuggestions,drawTurns,drawClips,suggestions){
- const status=muted(L('Ready · demonstration','Tayari · mfano')),caption=p(''),report=box('stack');
- const wave=el('div','studio-wave');wave.textContent='▁▂▃▅▂▆▃▁▂▄▆▂▅▃▁▃▆▃▁▂▅▇▃▂▁';
- const start=btn(L('Start interview','Anza mahojiano'),()=>{status.textContent='● REC · demo';caption.textContent=L('I checked the inventory at nine.','Nilikagua bidhaa saa tatu.');},'primary');
- const end=btn(L('End interview','Maliza'),()=>{status.textContent=L('Ended · demo','Imemalizika · mfano');report.replaceChildren(h('h2',L('Interview analysis report','Ripoti ya mahojiano')),muted(L('Sample transcript; no actual recording or analysis.','Mfano wa maandishi; hakuna rekodi halisi.')))},'danger');
- return box('studio-v5',box('studio-main',detail.mode==='video'?box('studio-video demo-camera',box('studio-camera-label',status)):box('studio-audio-hero',glyph(detail.mode),status),box('studio-transcript',h('span','LIVE TRANSCRIPT · DEMO'),caption),box('studio-wave-box',h('strong','Voice signal'),wave),muted(L('No microphone or camera is accessed in this demo.','Mfano huu hautumii maikrofoni wala kamera.')),box('studio-controls',start,end)),box('studio-side',h('h3','NEXT QUESTION'),p(suggestions.suggestions[0]?.question),fold('Review answer',answerForm),report));
+ const status=tag(L('Ready · demo','Tayari · mfano'),'ok'),caption=p(L('Transcript will appear here','Maandishi yataonekana hapa'),'studio-caption'),report=box('studio-report-slot');
+ const wave=el('div','studio-wave');wave.textContent='▁▂▃▅▂▆▃▁▂▄▆▂▅▃▁▃▆▃▁▂▅▇▃▂▁';wave.setAttribute('style','color:#69cced');
+ let rear=true;const label=muted('Rear camera');
+ const preview=btn(L('Preview camera','Angalia kamera'),()=>{status.textContent=L('Preview · demo','Muonekano · mfano')});
+ const flip=btn(L('Switch camera','Badili kamera'),()=>{rear=!rear;label.textContent=rear?L('Rear camera','Kamera ya nyuma'):L('Front camera','Kamera ya mbele')});
+ const camera=box('studio-video demo-camera',box('studio-camera-hint',glyph('video'),muted(L('Camera preview area','Sehemu ya kamera'))),box('studio-camera-label',status),label);
+ const start=btn(L('Start interview','Anza mahojiano'),()=>{status.textContent='● REC · demo';caption.textContent=L('I checked the inventory at nine.','Nilikagua bidhaa saa tatu.');start.hidden=true;end.hidden=false;pause.hidden=false;mark.hidden=false;document.body?.classList.add('studio-recording');},'primary');
+ const end=btn(L('End interview','Maliza'),()=>{status.textContent=L('Ended · demo','Imemalizika · mfano');start.hidden=false;end.hidden=true;pause.hidden=true;mark.hidden=true;document.body?.classList.remove('studio-recording');report.replaceChildren(h('h2',L('Interview analysis report','Ripoti ya mahojiano')),muted(L('Sample transcript; no actual recording or analysis.','Mfano wa maandishi; hakuna rekodi halisi.')))},'danger');
+ const pause=btn(L('Pause','Sitisha'),()=>{status.textContent=L('Paused · demo','Imesitishwa · mfano')});
+ const mark=btn(L('Mark','Alama'),()=>toast(L('Demo marker','Alama ya mfano')));end.hidden=pause.hidden=mark.hidden=true;
+ const q=suggestions.suggestions[0];
+ const side=box('studio-side',box('studio-next',h('span','NEXT QUESTION','eyebrow'),p(q?.question),btn(L('Use question','Tumia swali'),()=>{toast(L('Sample question selected','Swali la mfano limechaguliwa'))},'text-button')),box('studio-transcript',h('span','LIVE TRANSCRIPT · DEMO','eyebrow'),caption),fold('Live evidence updates',muted('Sample only')),fold('Review answer',answerForm));
+ return box('studio-v5',box('studio-main',box('studio-capture',detail.mode==='video'?camera:box('studio-audio-hero',glyph(detail.mode),status),detail.mode==='video'?box('studio-camera-tools',preview,flip):null,box('studio-wave-box',h('strong','Voice signal'),wave)),box('studio-controls',start,pause,end,mark),box('studio-save-status',muted(L('No microphone or camera is accessed in this demo.','Mfano huu hautumii maikrofoni wala kamera.')))),side,report);
 }
 '''+app[b:]
 # restrict mock demo navigation to supported pages, while keeping original mobile layout
-app=app.replace('const content=await views[screen]();','const content=await (["dashboard","interviews","cases"].includes(screen)?views[screen]():Promise.resolve([heading(titleFor(screen)),notice(L("This preview demonstrates the recording workflow. The full module is in the source package.","Mfano huu unaonyesha utaratibu wa kurekodi. Moduli kamili ipo kwenye source package.")),btn(L("Back to Home","Rudi mwanzo"),()=>go("dashboard"))]));')
+app=app.replace('const content = await views[screen]();','const content=await (["dashboard","interviews","cases"].includes(screen)?views[screen]():Promise.resolve([heading(titleFor(screen)),notice(L("This preview demonstrates the recording workflow. The full module is in the source package.","Mfano huu unaonyesha utaratibu wa kurekodi. Moduli kamili ipo kwenye source package.")),btn(L("Back to Home","Rudi mwanzo"),()=>go("dashboard"))]));')
 mock='''const demoStorage={data:{},getItem(k){return this.data[k]||null},setItem(k,v){this.data[k]=v}};
 const demoCases=[{id:"case1",title:"Inventory review",state:"open",description:"Example case",created_at:"2026-12-20T09:00:00"}];
 let demoInterviews=[],demoConsents={},demoTurns=[],demoRecordings=[],demoSignedIn=false;
@@ -79,9 +90,10 @@ html=html.replace('<div id="workspace" class="workspace" hidden>', '<div id="wor
 html=html.replace('id="loginUsername" name="username"','id="loginUsername" placeholder="demo" name="username"').replace('id="loginPassword" name="password"','id="loginPassword" placeholder="demo-only" name="password"')
 html=html.replace('</body>','<script>'+mock+app+'</script></body>')
 payload=json.dumps(html).replace('<','\\u003c')
-outer='''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Hugo Lie Detector — UI preview</title><style>
+outer='''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>HUGO Interview Intelligence — UI preview</title><style>
 *{box-sizing:border-box}body{margin:0;background:#0a1020;color:#eef2ff;font-family:system-ui;padding:16px;display:grid;justify-items:center;gap:12px}header{width:min(100%,1260px);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}h1{margin:0;font-size:17px}p{margin:4px 0 0;color:#a6b7d5;font-size:12px}button{background:#202c45;color:#e8efff;border:1px solid #405173;padding:9px 14px;border-radius:8px;font:inherit;font-size:12px;cursor:pointer}button[aria-pressed=true]{background:#6653bc;border-color:#8877dc}iframe{display:block;width:min(1260px,100%);height:calc(100dvh - 100px);min-height:570px;border:1px solid #34445e;border-radius:13px;background:#0b1222;box-shadow:0 12px 40px #0006}iframe.phone{width:390px;max-width:100%;height:844px;min-height:0;border:7px solid #283247;border-radius:27px}@media(max-width:500px){body{padding:0;gap:0}header{padding:9px 12px}h1{font-size:14px}p{font-size:11px}iframe,iframe.phone{width:100%;height:calc(100dvh - 88px);min-height:480px;border:0;border-radius:0}}
-</style><header><div><h1>Hugo Lie Detector · UI preview</h1><p>Offline demo: use username demo and password demo-only. Do not use real credentials.</p></div><div><button id="desktop" aria-pressed="true">Computer</button> <button id="mobile" aria-pressed="false">Phone</button></div></header><iframe id="phone" title="Interactive UI demo"></iframe><script>const frame=document.getElementById("phone");function mode(phone){frame.classList.toggle("phone",phone);document.getElementById("desktop").setAttribute("aria-pressed",String(!phone));document.getElementById("mobile").setAttribute("aria-pressed",String(phone))}document.getElementById("desktop").onclick=()=>mode(false);document.getElementById("mobile").onclick=()=>mode(true);if(innerWidth<500)mode(true);</script><script>document.getElementById("phone").srcdoc=PAYLOAD;</script></html>'''.replace('PAYLOAD',payload)
+</style><header><div><h1>HUGO Interview Intelligence · UI preview</h1><p>Offline demo: use username demo and password demo-only. Do not use real credentials.</p></div><div><button id="desktop" aria-pressed="true">Computer</button> <button id="mobile" aria-pressed="false">Phone</button></div></header><iframe id="phone" title="Interactive UI demo"></iframe><script>const frame=document.getElementById("phone");function mode(phone){frame.classList.toggle("phone",phone);document.getElementById("desktop").setAttribute("aria-pressed",String(!phone));document.getElementById("mobile").setAttribute("aria-pressed",String(phone))}document.getElementById("desktop").onclick=()=>mode(false);document.getElementById("mobile").onclick=()=>mode(true);if(innerWidth<500)mode(true);</script><script>document.getElementById("phone").srcdoc=PAYLOAD;</script></html>'''.replace('PAYLOAD',payload)
 
-out=Path(sys.argv[1]);out.write_text(outer)
+out=Path(sys.argv[1])
+out.write_text(outer)
 print(out, out.stat().st_size)

@@ -1,10 +1,11 @@
 """Regression for additive migration from the uploaded v1 schema."""
-import os,sys,tempfile,sqlite3,subprocess,unittest
+import os, sys, tempfile, sqlite3, subprocess, unittest
 from pathlib import Path
 class Migration(unittest.TestCase):
  def test_v1_case_and_claim_preserved(self):
     with tempfile.TemporaryDirectory() as tmp:
-        db=Path(tmp)/'legacy.db';c=sqlite3.connect(db)
+        db=Path(tmp)/'legacy.db'
+        c=sqlite3.connect(db)
         c.executescript("""
         CREATE TABLE cases(id TEXT PRIMARY KEY,title TEXT NOT NULL,created_at TEXT NOT NULL);
         CREATE TABLE claims(id TEXT PRIMARY KEY,case_id TEXT NOT NULL REFERENCES cases(id),text TEXT NOT NULL,source TEXT NOT NULL,review_status TEXT NOT NULL,reviewed_reason TEXT,created_at TEXT NOT NULL);

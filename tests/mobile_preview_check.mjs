@@ -3,7 +3,7 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 const preview=fs.readFileSync(process.argv[2],'utf8');
 const raw=JSON.parse(preview.split('.srcdoc=')[1].split(';</script>')[0]);
-let script=raw.split('<script>').at(-1).split('</script>')[0].replace('start().catch(()=>showLogin());','');
+let script=raw.split('<script>').at(-1).split('</script>')[0].replace(/start\(\)\.catch\(\s*\(\)\s*=>\s*showLogin\(\)\s*\);/,'');
 class Node {
  constructor(tag='div',text=''){this.tagName=tag;this.children=[];this._text=String(text);this.dataset={};this.hidden=false;this.attributes={};this.className='';this.events={};this.classList={add:n=>{this.className+=' '+n},remove:n=>{this.className=this.className.replace(n,'')}}}
  set textContent(x){this._text=String(x);this.children=[]}

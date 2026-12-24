@@ -14,6 +14,9 @@ data={status:'ok',android:{version:'4.1.0',url:'https://example.invalid'},ios:{v
 await vm.runInContext('checkReleases()',c);
 assert.equal(ids.get('androidDownload').href,'/download/android');
 assert.equal(ids.get('iosDownload').href,'/download/ios');
+assert.equal(ids.get('androidVersion').textContent,'APK');
+assert.equal(ids.get('iosVersion').textContent,'App Store / TestFlight');
+assert.equal(ids.get('releaseStatus').textContent,'');
 ids.get('publicLang').onclick();assert.equal(document.documentElement.lang,'sw');assert.equal(ids.get('androidDownload').textContent,'Pakua APK');
 data={status:'unavailable',android:null,ios:null};await vm.runInContext('checkReleases()',c);assert.equal(ids.get('androidDownload').href,undefined);
 console.log('PASS public landing: unavailable, published links, bilingual language and failed release discovery');

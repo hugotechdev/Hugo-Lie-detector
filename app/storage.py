@@ -1,45 +1,69 @@
 """SQLite local development and optional PostgreSQL deployment, with additive v1 migration."""
-import os, sqlite3, hashlib, secrets, contextlib, datetime, json, base64
-from pathlib import Path
-from cryptography.fernet import Fernet, InvalidToken
+import os, sqlite3, hashlib, secrets, contextlib, datetime, base64
+from cryptography.fernet import Fernet
 
 URL=os.getenv('DATABASE_URL','sqlite:///./truth_ai.sqlite3')
 POSTGRES=URL.startswith(('postgres://','postgresql://','postgresql+psycopg://'))
-def now(): return datetime.datetime.now(datetime.timezone.utc).isoformat()
-def uid(): return secrets.token_hex(16)
-def digest(x): return hashlib.sha256(x.encode() if isinstance(x,str) else x).hexdigest()
-def setting(name,default=''): return os.getenv(name,default)
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+def uid():
+    return secrets.token_hex(16)
+def digest(x):
+    return hashlib.sha256(x.encode() if isinstance(x,str) else x).hexdigest()
+def setting(name,default=''):
+    return os.getenv(name,default)
 def cipher():
     secret=setting('DATA_ENCRYPTION_KEY') or setting('SESSION_SECRET')
-    if len(secret)<32: raise RuntimeError('Configure DATA_ENCRYPTION_KEY or SESSION_SECRET (32+ characters)')
+    if len(secret)<32:
+        raise RuntimeError('Configure DATA_ENCRYPTION_KEY or SESSION_SECRET (32+ characters)')
     return Fernet(base64.urlsafe_b64encode(hashlib.sha256(secret.encode()).digest()))
 def encrypt(x):
-    if isinstance(x,str): x=x.encode()
+    if isinstance(x,str):
+        x=x.encode()
     return 'enc:'+cipher().encrypt(x).decode()
 def decrypt(x):
-    if not x: return ''
+    if not x:
+        return ''
     return cipher().decrypt(x[4:].encode()).decode() if x.startswith('enc:') else x
-def decrypt_bytes(x): return cipher().decrypt(x[4:].encode()) if x and x.startswith('enc:') else b''
+def decrypt_bytes(x):
+    return cipher().decrypt(x[4:].encode()) if x and x.startswith('enc:') else b''
+# Free-text fields holding what people said. Encrypted at rest; legacy plaintext rows stay readable.
+SEALED={'claims':('text','source','speaker','reviewed_reason'),'turns':('question','answer'),'interviews':('objective','context'),'tia_evidence':('review_reason',),'demo_requests':('contact','purpose')}
+def unseal(table,rows):
+    """Decrypt the protected columns that are present in the given row or rows."""
+    for r in ([rows] if isinstance(rows,dict) else rows or []):
+        for k in SEALED[table]:
+            if r.get(k):
+                r[k]=decrypt(r[k])
+    return rows
 def password_hash(password):
-    salt=secrets.token_hex(16); key=hashlib.scrypt(password.encode(),salt=bytes.fromhex(salt),n=16384,r=8,p=1,dklen=32)
+    salt=secrets.token_hex(16)
+    key=hashlib.scrypt(password.encode(),salt=bytes.fromhex(salt),n=16384,r=8,p=1,dklen=32)
     return salt+':'+key.hex()
 def password_ok(password,stored):
     import hmac
     try:
         salt,key=stored.split(':')
         return hmac.compare_digest(hashlib.scrypt(password.encode(),salt=bytes.fromhex(salt),n=16384,r=8,p=1,dklen=32).hex(),key)
-    except (ValueError,TypeError): return False
+    except (ValueError,TypeError):
+        return False
 
 class DB:
-    def __init__(self,conn): self.c=conn
+    def __init__(self,conn):
+        self.c=conn
     def run(self,sql,args=()):
-        if POSTGRES: sql=sql.replace('?','%s')
+        if POSTGRES:
+            # A literal % (LIKE 'audio/%') must be doubled for the PostgreSQL driver.
+            sql=sql.replace('%','%%').replace('?','%s')
         return self.c.execute(sql,args)
     def one(self,sql,args=()):
-        r=self.run(sql,args).fetchone(); return dict(r) if r else None
-    def all(self,sql,args=()): return [dict(r) for r in self.run(sql,args).fetchall()]
+        r=self.run(sql,args).fetchone()
+        return dict(r) if r else None
+    def all(self,sql,args=()):
+        return [dict(r) for r in self.run(sql,args).fetchall()]
     def cols(self,t):
-        if POSTGRES: return {r['column_name'] for r in self.all('SELECT column_name FROM information_schema.columns WHERE table_name=? AND table_schema=current_schema()',(t,))}
+        if POSTGRES:
+            return {r['column_name'] for r in self.all('SELECT column_name FROM information_schema.columns WHERE table_name=? AND table_schema=current_schema()',(t,))}
         return {r['name'] for r in self.all('PRAGMA table_info('+t+')')}
 @contextlib.contextmanager
 def db():
@@ -49,13 +73,19 @@ def db():
         u=URL.replace('postgresql+psycopg://','postgresql://').replace('postgres://','postgresql://')
         c=psycopg.connect(u,row_factory=dict_row)
     else:
-        p=URL.removeprefix('sqlite:///'); c=sqlite3.connect(p,timeout=20); c.row_factory=sqlite3.Row
-        c.execute('PRAGMA foreign_keys=ON'); c.execute('PRAGMA busy_timeout=10000')
+        p=URL.removeprefix('sqlite:///')
+        c=sqlite3.connect(p,timeout=20)
+        c.row_factory=sqlite3.Row
+        c.execute('PRAGMA foreign_keys=ON')
+        c.execute('PRAGMA busy_timeout=10000')
     try:
-        yield DB(c); c.commit()
+        yield DB(c)
+        c.commit()
     except BaseException:
-        c.rollback(); raise
-    finally: c.close()
+        c.rollback()
+        raise
+    finally:
+        c.close()
 
 SCHEMA=[
 """CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL, language TEXT NOT NULL DEFAULT 'sw', active INTEGER NOT NULL DEFAULT 1, mfa_secret TEXT, created_at TEXT NOT NULL)""",
@@ -81,6 +111,8 @@ SCHEMA=[
 """CREATE TABLE IF NOT EXISTS app_settings(k TEXT PRIMARY KEY,v TEXT NOT NULL)""",
 ]
 SCHEMA += [
+"""CREATE TABLE IF NOT EXISTS demo_requests(id TEXT PRIMARY KEY,name TEXT NOT NULL,organization TEXT NOT NULL,kind TEXT NOT NULL,contact TEXT NOT NULL,purpose TEXT NOT NULL,terms_version TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'new',created_at TEXT NOT NULL)""",
+"""CREATE TABLE IF NOT EXISTS terms_acceptances(user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,version TEXT NOT NULL,accepted_at TEXT NOT NULL,ip TEXT NOT NULL DEFAULT '',PRIMARY KEY(user_id,version))""",
 """CREATE TABLE IF NOT EXISTS organizations(id TEXT PRIMARY KEY,name TEXT NOT NULL,kind TEXT NOT NULL,contact TEXT NOT NULL DEFAULT '',plan TEXT NOT NULL,status TEXT NOT NULL,expires_on TEXT DEFAULT '',created_at TEXT NOT NULL)""",
 """CREATE TABLE IF NOT EXISTS branches(id TEXT PRIMARY KEY,organization_id TEXT NOT NULL REFERENCES organizations(id),name TEXT NOT NULL,created_at TEXT NOT NULL,UNIQUE(organization_id,name))""",
 """CREATE TABLE IF NOT EXISTS departments(id TEXT PRIMARY KEY,organization_id TEXT NOT NULL REFERENCES organizations(id),branch_id TEXT NOT NULL REFERENCES branches(id),name TEXT NOT NULL,created_at TEXT NOT NULL,UNIQUE(branch_id,name))""",
@@ -92,21 +124,35 @@ ADD={'interviews':{'objective':"TEXT DEFAULT ''",'context':"TEXT DEFAULT ''",'mo
 'tia_audit':{'actor':'TEXT','detail':"TEXT DEFAULT ''"}}
 ADD['users']={'organization_id':'TEXT','branch_id':'TEXT','department_id':'TEXT','org_role':'TEXT'}
 ADD['cases'].update({'organization_id':'TEXT','branch_id':'TEXT','department_id':'TEXT','priority':"TEXT DEFAULT 'normal'",'objective':"TEXT DEFAULT ''"})
+def seal_existing(d):
+    """One-way upgrade: encrypt statements written before 5.2.0. Already sealed rows are skipped."""
+    for table,cols in SEALED.items():
+        for col in cols:
+            rows=d.all(f"SELECT id,{col} AS v FROM {table} WHERE {col} IS NOT NULL AND {col}<>'' AND {col} NOT LIKE ?",('enc:%',))
+            for r in rows:
+                d.run(f'UPDATE {table} SET {col}=? WHERE id=?',(encrypt(r['v']),r['id']))
 def init():
     with db() as d:
-        for sql in SCHEMA: d.run(sql)
+        for sql in SCHEMA:
+            d.run(sql)
         for t,cols in ADD.items():
             existing=d.cols(t)
             for col,typ in cols.items():
-                if col not in existing:d.run(f'ALTER TABLE {t} ADD COLUMN {col} {typ}')
+                if col not in existing:
+                    d.run(f'ALTER TABLE {t} ADD COLUMN {col} {typ}')
         for t,col in [('cases','organization_id'),('users','organization_id'),('cases','owner_id'),('claims','case_id'),('tia_evidence','case_id'),('tia_analyses','case_id'),('messages','chat_id'),('knowledge_chunks','source_id'),('consents','case_id'),('sessions','user_id')]:
             d.run(f'CREATE INDEX IF NOT EXISTS idx_{t}_{col} ON {t}({col})')
-        username=setting('ADMIN_USERNAME').strip().lower(); password=setting('ADMIN_PASSWORD')
+        seal_existing(d)
+        username=setting('ADMIN_USERNAME').strip().lower()
+        password=setting('ADMIN_PASSWORD')
         if username and password and not d.one('SELECT id FROM users WHERE username=?',(username,)):
-            if len(password)<12 or len(setting('SESSION_SECRET'))<32: raise RuntimeError('Admin password requires 12+ and SESSION_SECRET 32+ characters')
-            i=uid(); d.run('INSERT INTO users(id,username,password_hash,role,created_at) VALUES(?,?,?,?,?)',(i,username,password_hash(password),'admin',now()))
+            if len(password)<12 or len(setting('SESSION_SECRET'))<32:
+                raise RuntimeError('Admin password requires 12+ and SESSION_SECRET 32+ characters')
+            i=uid()
+            d.run('INSERT INTO users(id,username,password_hash,role,created_at) VALUES(?,?,?,?,?)',(i,username,password_hash(password),'admin',now()))
         admin=d.one('SELECT id FROM users WHERE role=? ORDER BY created_at LIMIT 1',('admin',))
-        if admin: d.run('UPDATE cases SET owner_id=? WHERE owner_id IS NULL',(admin['id'],))
+        if admin:
+            d.run('UPDATE cases SET owner_id=? WHERE owner_id IS NULL',(admin['id'],))
         d.run('DELETE FROM sessions WHERE expires<?',(int(datetime.datetime.now().timestamp()),))
 def log(d,actor,action,subject=None,detail=''):
     d.run('INSERT INTO tia_audit(id,action,subject,actor,detail,created_at) VALUES(?,?,?,?,?,?)',(uid(),action,subject,actor,detail[:1000],now()))
