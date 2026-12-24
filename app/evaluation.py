@@ -9,6 +9,8 @@ FIXTURES=[
 ('explicit negation',[c('1','I was there'),c('2','I was not there')],1,0),
 ('different speakers',[c('1','I was there'),c('2','I was not there','B')],0,0),
 ('ambiguous time',[c('1','Niliondoka ofisini saa 5:00'),c('2','Nilifika nyumbani saa 4:30')],0,0),
+('Kiswahili denial',[c('1','Nilichukua pesa za duka'),c('2','Sikuchukua pesa za duka')],1,0),
+('Kiswahili clock',[c('1','Niliondoka ofisini saa kumi na moja jioni'),c('2','Nilifika nyumbani saa kumi jioni')],1,0),
 ('unrelated events',[c('1','I read at 17:00'),c('2','I cooked at 16:30')],0,0),
 ]
 def run():

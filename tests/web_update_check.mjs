@@ -3,7 +3,7 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 const src=fs.readFileSync('app/static/app.js','utf8');
 const code=src.slice(src.indexOf('const WEB_VERSION'),src.indexOf('const nav '));
-let reloads=0,toasts=0,version='5.2.1',available=true,confirmNext=true;
+let reloads=0,toasts=0,version='5.3.1',available=true,confirmNext=true;
 const nodes={webUpdate:{hidden:true},webUpdateText:{},webUpdateReload:{}};
 const c=vm.createContext({$:id=>nodes[id],L:(en,sw)=>en,stream:null,liveSession:null,recorded:null,studioActive:null,
  fetch:async()=>{if(!available)throw Error('offline');return {ok:true,json:async()=>({status:'ok',version})}},
@@ -20,5 +20,5 @@ c.stream={};vm.runInContext('applyWebUpdate()',c);assert.equal(reloads,0);assert
 c.stream=null; c.recorded={};vm.runInContext('applyWebUpdate()',c);assert.equal(reloads,0);
 c.recorded=null;confirmNext=false;vm.runInContext('applyWebUpdate()',c);assert.equal(reloads,0);
 confirmNext=true;vm.runInContext('applyWebUpdate()',c);assert.equal(reloads,1);
-available=true;version='5.2.0';await vm.runInContext('checkWebUpdate()',c);assert.equal(nodes.webUpdate.hidden,true);
+available=true;version='5.3.0';await vm.runInContext('checkWebUpdate()',c);assert.equal(nodes.webUpdate.hidden,true);
 console.log('PASS web update notice: newer version, offline, recording guard, manual confirmation and same version');

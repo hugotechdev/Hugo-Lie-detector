@@ -16,6 +16,7 @@ class Node {
  addEventListener(name,fn){this.events[name]=fn}
  setAttribute(k,v){this.attributes[k]=v}
  querySelector(tag){for(const c of this.children){if(c.tagName===tag)return c;const nested=c.querySelector(tag);if(nested)return nested}return null}
+ getContext(){return null}
  showModal(){this.open=true}
  close(){this.open=false}
  reset(){}
@@ -30,7 +31,7 @@ const request=async(path,opts={})=>{
  return r;
 };
 const context=vm.createContext({window:{addEventListener(){},scrollTo(){}},document,Node,localStorage:{getItem(){return null},setItem(){}},navigator:{},matchMedia:()=>({matches:false}),fetch:request,FormData,Headers,URL,setTimeout:()=>{},clearTimeout:()=>{},confirm:()=>true,console});
-let source=fs.readFileSync('app/static/app.js','utf8').replace(/start\(\)\.catch\(\s*\(\)\s*=>\s*showLogin\(\)\s*\);/,'');
+let source=['app','camera','conversation'].map(f=>fs.readFileSync('app/static/'+f+'.js','utf8')).join('\n').replace(/^'use strict';$/gm,'').replace(/start\(\)\.catch\(\s*\(\)\s*=>\s*showLogin\(\)\s*\);/,'');
 source+='\n globalThis.test={api,request:api,async accept(me){csrf=me.csrf;await api("/api/auth/terms","POST",{version:me.terms_version})},render,async init(username="hugotech",password="demo-local-test-password"){await api("/api/auth/login","POST",{username,password});auth=await api("/api/auth/me");csrf=auth.csrf;lang="en";await refreshCases();},async set(v,cid,chatId,interviewId,result,language="en"){lang=language;screen=v;selected=cid;activeChat=chatId;activeInterview=interviewId;activeResult=result;await refreshCases();await render();return $("view").textContent}, audit(){let buttons=0,submits=0;function walk(node){if(node.tagName==="button"){buttons++;if(node.type==="submit"){submits++;}}for(const c of node.children)walk(c)}walk($("view"));return {buttons,submits}}};';
 vm.runInContext(source,context);
 const t=context.test;
@@ -51,7 +52,7 @@ for(const [screen,expect] of Object.entries(screens)){
  const text=await t.set(screen,cid,chat.id,inv.id,result);
  assert.ok(text.includes(expect),screen+': '+text.slice(0,160));
  assert.ok(!text.includes('[object Object]'),screen+' invalid rendering');
- if(screen==='interviews')assert.ok(text.includes('Start interview')&&text.includes('Voice signal')&&text.includes('Open interview report'));
+ if(screen==='interviews')assert.ok(text.includes('Start recording')&&text.includes('Who is in the room')&&text.includes('Open report'));
  const en=t.audit();assert.ok(en.buttons>0,screen+' missing buttons');
  const sw=await t.set(screen,cid,chat.id,inv.id,result,'sw');assert.ok(sw.trim()&&!sw.includes('[object Object]'),screen+' invalid SW');const swAudit=t.audit();assert.equal(swAudit.buttons,en.buttons,screen+' buttons differ by language');
  console.log('PASS DOM construction: '+screen+' EN/SW, '+en.buttons+' controls');

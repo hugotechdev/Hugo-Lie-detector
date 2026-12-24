@@ -1,12 +1,17 @@
 """Optional Playwright UI smoke test against a dedicated fictional staging server."""
 import os
-from pathlib import Path
 from playwright.sync_api import sync_playwright
 base=os.getenv('TIA_TEST_URL','http://127.0.0.1:8765')
 def compact_controls(page,name):
  for width,height in [(1440,900),(390,844),(320,700)]:
   page.set_viewport_size({'width':width,'height':height})
-  assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1'), f'{name}: overflow at {width}'
+  # The menu slides away after a resize, so give the page a moment to settle.
+  fits=lambda:page.evaluate('document.documentElement.scrollWidth <= window.innerWidth + 1')
+  for _ in range(20):
+   if fits():
+    break
+   page.wait_for_timeout(100)
+  assert fits(), f'{name}: overflow at {width}'
   result=page.evaluate("""() => {
     const nodes = [...document.querySelectorAll('#view button.primary,#view button.outline,#view button.danger,#view button.text-button,#dialogBody button.primary,#dialogBody button.outline,#dialogBody button.danger')];
     return nodes.filter(b => b.getClientRects().length).map(b => {

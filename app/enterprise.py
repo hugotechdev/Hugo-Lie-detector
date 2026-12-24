@@ -3,10 +3,8 @@ import datetime
 from fastapi import HTTPException
 from . import storage as S
 
-ROLES=('org_admin','branch_manager','department_manager','investigator','analyst','reviewer','viewer')
 MANAGERS=('org_admin','branch_manager','department_manager')
 READONLY=('reviewer','viewer')
-PLANS=('Personal','Professional','Business','Enterprise')
 def fail(code,msg):
     raise HTTPException(code,msg)
 def active(d,u):

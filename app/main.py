@@ -1,25 +1,31 @@
 """HUGO Interview Intelligence — integrated workbench."""
-import os, json, time, hmac, base64, secrets, hashlib, struct, re, threading, asyncio
+import asyncio, base64, calendar, datetime, hashlib, hmac, io, ipaddress, json, math, os, re, secrets, shutil, statistics, struct, tempfile, threading, time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
+from urllib.parse import quote
 from fastapi import FastAPI, Depends, HTTPException, Request, UploadFile, File, WebSocket
 from fastapi.responses import FileResponse, Response, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field, ConfigDict
 from . import enterprise as E
-from . import storage as S, brain, knowledge, media, acoustics, vision, live_transcription, mobile_updates, interview as copilot
+from . import speakers, speech, statements, transcripts, storage as S, brain, knowledge, media, acoustics, vision, live_transcription, mobile_updates, interview as copilot
 ROOT=Path(__file__).parent
 PRODUCT='HUGO Interview Intelligence'
-VERSION='5.2.0'
+VERSION='5.3.0'
 # Raise this when the wording in static/terms.html changes; customers are asked to accept again.
-TERMS_VERSION='2026-12-24'
+TERMS_VERSION='2026-12-24.3'
 @asynccontextmanager
 async def lifespan(app):
     S.init()
+    transcripts.recover()
     with S.db() as d:
         knowledge.seed(d)
         knowledge.seed_v3(d)
     yield
+# The face tracker runs in the browser; these are its files, prepared by scripts/setup_face.py.
+FACE_PATH='/assets/face/0.4.1633559619/'
+FACE_FILES=Path(os.getenv('HLD_FACE_FILES','/opt/hld-models/face'))
+FACE_TYPES={'.js':'text/javascript','.wasm':'application/wasm'}
 app=FastAPI(title=PRODUCT,version=VERSION,lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
 @app.middleware('http')
 async def headers(request,call_next):
@@ -30,7 +36,7 @@ async def headers(request,call_next):
     if length>media.LIMIT+2*1024*1024:
         return JSONResponse({'detail':'Request too large'},status_code=413)
     r=await call_next(request)
-    r.headers.update({'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Cache-Control':'no-store','Permissions-Policy':'camera=(self), microphone=(self), geolocation=()','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
+    r.headers.update({'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Cache-Control':'public, max-age=31536000, immutable' if request.url.path.startswith(FACE_PATH) and r.status_code==200 else 'no-store','Permissions-Policy':'camera=(self), microphone=(self), geolocation=()','Content-Security-Policy':"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
     return r
 def error(n,msg):
     raise HTTPException(n,msg)
@@ -80,6 +86,8 @@ class InterviewIn(Model):
     context:str=Field(default='',max_length=100000)
     mode:Literal['audio','video']='audio'
 class QuickInterviewIn(InterviewIn):
+    interviewee:str=Field(default='',max_length=100)
+    interviewers:list[str]=Field(default_factory=list,max_length=3)
     case_id:str|None=Field(default=None,max_length=100)
     objective:str=Field(min_length=1,max_length=2000)
 class TurnIn(Model):
@@ -112,7 +120,6 @@ def client_ip(request):
     """Railway's public edge overwrites X-Real-IP; elsewhere trust it only when explicitly enabled."""
     peer=request.client.host if request.client else 'unknown'
     if os.getenv('RAILWAY_ENVIRONMENT_NAME') or os.getenv('HLD_TRUST_PROXY')=='1':
-        import ipaddress
         try:
             return str(ipaddress.ip_address(request.headers.get('x-real-ip','').strip()))
         except ValueError:
@@ -131,7 +138,7 @@ def limit(key,maximum=8,window=600):
                 attempts.clear()
         hits=[t for t in attempts.get(key,[]) if now-t<window]
         if len(hits)>=maximum:
-            error(429,'Too many requests. Try again later.')
+            error(429,'Too many requests. Try again later. / Maombi ni mengi. Jaribu tena baadaye.')
         attempts[key]=hits+[now]
 def totp(secret,code):
     try:
@@ -186,9 +193,7 @@ def case(d,cid,u):
     return E.case_row(d,cid,u)
 def open_case(d,cid,u):
     return E.open_case(d,cid,u)
-def consent(d,cid,scope):
-    r=d.one('SELECT granted FROM consents WHERE case_id=? AND scope=? ORDER BY created_at DESC,id DESC LIMIT 1',(cid,scope))
-    return bool(r and r['granted'])
+consent=transcripts.consent
 def case_brief(c):
     return {'id':'background-'+c['id'],'description':c.get('description',''),'objective':c.get('objective',''),'status':'unverified'} if c.get('description') or c.get('objective') else None
 def case_claims(d,cid):
@@ -220,7 +225,6 @@ def get_interview(d,cid,i,u,writing=False):
     return S.unseal('interviews',r)
 def add_claim(d,cid,b):
     if b.event_date:
-        import datetime
         try:
             datetime.date.fromisoformat(b.event_date)
         except ValueError:
@@ -259,9 +263,15 @@ def download_app(platform:Literal['android','ios']):
     if not item:
         error(404,'App release not published or cannot be confirmed. Open the web app at /login.')
     return RedirectResponse(item['url'],status_code=303)
+@app.get(FACE_PATH+'{name}')
+def face_file(name:str):
+    path=FACE_FILES/(name+'.gz')
+    if not re.fullmatch(r'face_mesh[a-z_]*\.(js|wasm|data|binarypb)',name) or not path.is_file():
+        error(404,'Not found')
+    return FileResponse(path,media_type=FACE_TYPES.get(Path(name).suffix,'application/octet-stream'),headers={'Content-Encoding':'gzip'})
 @app.get('/assets/{name}')
 def assets(name:str):
-    if name not in ('app.js','style.css','manifest.webmanifest','sw.js','icon.png','icon-512.png','live-pcm.js','public.css','public.js','terms.js'):
+    if name not in ('app.js','conversation.js','camera.js','style.css','manifest.webmanifest','sw.js','icon.png','icon-512.png','live-pcm.js','public.css','public.js','terms.js'):
         error(404,'Not found')
     return FileResponse(ROOT/'static'/name,headers={'Service-Worker-Allowed':'/'} if name=='sw.js' else {})
 @app.post('/api/auth/login')
@@ -342,7 +352,7 @@ def mfa_confirm(b:MFAIn,u=Depends(user)):
         k='mfa:'+u['id']
         r=d.one('SELECT v FROM app_settings WHERE k=?',(k,))
         if not r or not totp(S.decrypt(r['v']),b.code):
-            error(422,'Incorrect authenticator code')
+            error(422,'Incorrect authenticator code / Namba ya uthibitishaji si sahihi')
         d.run('UPDATE users SET mfa_secret=? WHERE id=?',(r['v'],u['id']))
         d.run('DELETE FROM app_settings WHERE k=?',(k,))
         audit(d,u,'mfa_enabled')
@@ -357,7 +367,7 @@ def create_user(b:NewUser,u=Depends(admin)):
         error(422,'Username must contain 3–64 letters, numbers, dot, underscore or hyphen')
     with S.db() as d:
         if d.one('SELECT id FROM users WHERE username=?',(b.username.lower(),)):
-            error(409,'Username exists')
+            error(409,'Username exists / Jina hilo limeshatumika')
         i=S.uid()
         d.run('INSERT INTO users(id,username,password_hash,role,created_at) VALUES(?,?,?,?,?)',(i,b.username.lower(),S.password_hash(b.password),b.role,S.now()))
         audit(d,u,'user_created',i)
@@ -485,7 +495,7 @@ async def upload(cid:str,file:UploadFile=File(...),interview_id:str|None=None,re
     name=Path(file.filename or 'upload').name[:200]
     ext=Path(name).suffix.lower()
     if ext not in media.TYPES:
-        error(415,'Unsupported evidence file')
+        error(415,'Unsupported file type / Aina hii ya faili haikubaliki')
     with S.db() as d:
         open_case(d,cid,u)
         if interview_id:
@@ -496,12 +506,11 @@ async def upload(cid:str,file:UploadFile=File(...),interview_id:str|None=None,re
             error(403,'Record media consent first')
     data=await file.read(media.LIMIT+1)
     if not data or len(data)>media.LIMIT:
-        error(413,'File must be nonempty and at most 20 MB')
-    import asyncio
+        error(413,'File must be at most 20 MB / Faili lisizidi MB 20')
     try:
         content,extraction=await asyncio.to_thread(media.extract,name,data)
     except Exception:
-        error(422,'File could not be safely extracted or decoded')
+        error(422,'File could not be read / Faili halikusomeka')
     i=S.uid()
     with S.db() as d:
         open_case(d,cid,u)
@@ -545,7 +554,6 @@ def evidence_download(cid:str,i:str,u=Depends(user)):
         if S.digest(data)!=e['sha256']:
             error(409,'Integrity check failed')
         audit(d,u,'evidence_downloaded',i)
-    from urllib.parse import quote
     return Response(data,media_type='application/octet-stream',headers={'Content-Disposition':"attachment; filename*=UTF-8''"+quote(e['filename'])})
 @app.get('/cases/{cid}/evidence/{i}/drafts')
 def evidence_drafts(cid:str,i:str,u=Depends(user)):
@@ -615,7 +623,7 @@ def transcribe(cid:str,i:str,b:TranscribeIn,u=Depends(writer)):
     if S.digest(data)!=e['sha256']:
         error(409,'Integrity mismatch')
     try:
-        transcript=media.transcribe(e['filename'],data,b.language)
+        transcript=speech.transcribe_file(e['filename'],data)
     except ValueError as exc:
         error(422,str(exc))
     except Exception:
@@ -627,35 +635,6 @@ def transcribe(cid:str,i:str,b:TranscribeIn,u=Depends(writer)):
         d.run('UPDATE tia_evidence SET content=?,extraction=?,status=? WHERE id=? AND case_id=?',(S.encrypt(transcript),'transcript_unreviewed','unverified',i,cid))
         audit(d,u,'transcription_created',i)
     return {'transcript':transcript,'notice':'Machine transcript must be reviewed.'}
-@app.post('/cases/{cid}/evidence/{i}/diarize')
-def diarize_recording(cid:str,i:str,b:TranscribeIn,u=Depends(writer)):
-    limit('ai:'+u['id'],20,3600)
-    with S.db() as d:
-        open_case(d,cid,u)
-        if not consent(d,cid,'media') or not consent(d,cid,'external_ai'):
-            error(403,'Media and external AI consent required')
-        e=d.one('SELECT filename,raw,sha256 FROM tia_evidence WHERE id=? AND case_id=?',(i,cid))
-        if not e or not e['raw']:
-            error(404,'Original recording unavailable')
-        data=S.decrypt_bytes(e['raw'])
-    if S.digest(data)!=e['sha256']:
-        error(409,'Integrity mismatch')
-    try:
-        result=media.transcribe(e['filename'],data,b.language,diarize=True)
-    except ValueError as exc:
-        error(422,str(exc))
-    except Exception:
-        error(503,'Transcription provider unavailable')
-    with S.db() as d:
-        open_case(d,cid,u)
-        if not consent(d,cid,'media') or not consent(d,cid,'external_ai'):
-            error(403,'Consent withdrawn')
-        if not d.one('SELECT id FROM tia_evidence WHERE id=? AND case_id=?',(i,cid)):
-            error(404,'Recording removed')
-        d.run('UPDATE tia_evidence SET content=?,extraction=?,status=?,review_reason=? WHERE id=? AND case_id=?',(S.encrypt(result['text']),'transcript_unreviewed','unverified','',i,cid))
-        d.run('INSERT INTO media_observations(id,evidence_id,kind,result,created_at) VALUES(?,?,?,?,?)',(S.uid(),i,'diarized_transcript',S.encrypt(json.dumps(result)),S.now()))
-        audit(d,u,'diarized_transcription',i)
-    return {**result,'notice':'Machine speaker labels do not identify people. Verify timestamps, speakers and exact words before saving as claims.'}
 @app.post('/api/interviews/quick',status_code=201)
 def quick_interview(b:QuickInterviewIn,u=Depends(writer)):
     """Atomically start a new interview and, if needed, its case. Never grant consent."""
@@ -669,6 +648,9 @@ def quick_interview(b:QuickInterviewIn,u=Depends(writer)):
             E.insert_case(d,cid,u,b.title,b.context or b.objective,objective=b.objective)
             audit(d,u,'case_created',cid)
         d.run('INSERT INTO interviews(id,case_id,title,created_at,objective,context,mode) VALUES(?,?,?,?,?,?,?)',(i,cid,b.title,S.now(),S.encrypt(b.objective) if b.objective else '',S.encrypt(b.context) if b.context else '',b.mode))
+        for name,role in [*((n,'interviewer') for n in b.interviewers),(b.interviewee,'interviewee')]:
+            if name.strip():
+                add_participant(d,i,name.strip()[:100],role)
         audit(d,u,'interview_created',i)
     return {'id':i,'case_id':cid,'title':b.title}
 @app.get('/cases/{cid}/interviews')
@@ -690,6 +672,7 @@ def interview(cid:str,i:str,u=Depends(user)):
         r=get_interview(d,cid,i,u)
         r['turns']=interview_turns(d,i)
         r['recordings']=d.all('SELECT e.id,e.filename,e.mime,e.created_at,m.recording_role FROM interview_media m JOIN tia_evidence e ON e.id=m.evidence_id WHERE m.interview_id=? ORDER BY e.created_at,id',(i,)) if consent(d,cid,'media') else []
+        r['participants']=participants(d,i)
         return r
 @app.post('/cases/{cid}/interviews/{i}/turns')
 def turn(cid:str,i:str,b:TurnIn,u=Depends(writer)):
@@ -700,6 +683,188 @@ def turn(cid:str,i:str,b:TurnIn,u=Depends(writer)):
         d.run('INSERT INTO turns(id,interview_id,question,answer,claim_id,created_at) VALUES(?,?,?,?,?,?)',(j,i,S.encrypt(b.question),S.encrypt(b.answer),c['id'],S.now()))
         audit(d,u,'interview_turn',j)
         return {'id':j,'claim_id':c['id']}
+# People in the interview. A short spoken introduction lets this server tell their voices apart.
+MAX_INTERVIEWERS=3
+class ParticipantIn(Model):
+    name:str=Field(min_length=1,max_length=100)
+    role:Literal['interviewer','interviewee']='interviewer'
+class ParticipantName(Model):
+    name:str=Field(min_length=1,max_length=100)
+def participants(d,i):
+    rows=S.unseal('participants',d.all("SELECT id,name,role,intro_evidence_id,created_at FROM participants WHERE interview_id=? ORDER BY CASE role WHEN 'interviewee' THEN 1 ELSE 0 END,created_at,id",(i,)))
+    return [{**{k:r[k] for k in ('id','name','role')},'introduced':bool(r['intro_evidence_id'])} for r in rows]
+def add_participant(d,i,name,role):
+    count=d.one('SELECT COUNT(*) AS n FROM participants WHERE interview_id=? AND role=?',(i,role))['n']
+    if role=='interviewee' and count:
+        error(409,'One interviewee per interview / Mhojiwa ni mmoja kwa kila mahojiano')
+    if role=='interviewer' and count>=MAX_INTERVIEWERS:
+        error(409,'Up to three interviewers / Wahojaji ni hadi watatu')
+    j=S.uid()
+    d.run('INSERT INTO participants(id,interview_id,name,role,created_at) VALUES(?,?,?,?,?)',(j,i,S.encrypt(name),role,S.now()))
+    return j
+def participant(d,i,j):
+    r=d.one('SELECT * FROM participants WHERE id=? AND interview_id=?',(j,i))
+    if not r:
+        error(404,'Participant not found')
+    return r
+def not_confirmed(inv):
+    if inv['transcript_state']=='confirmed':
+        error(409,'The conversation is confirmed. Reopen it first. / Mazungumzo yamethibitishwa. Yafungue tena kwanza.')
+    if inv['transcript_state'] in ('queued','working'):
+        error(409,'The conversation is still being prepared / Mazungumzo bado yanaandaliwa')
+@app.post('/cases/{cid}/interviews/{i}/participants',status_code=201)
+def participant_add(cid:str,i:str,b:ParticipantIn,u=Depends(writer)):
+    with S.db() as d:
+        not_confirmed(get_interview(d,cid,i,u,writing=True))
+        add_participant(d,i,b.name,b.role)
+        return participants(d,i)
+@app.patch('/cases/{cid}/interviews/{i}/participants/{j}')
+def participant_rename(cid:str,i:str,j:str,b:ParticipantName,u=Depends(writer)):
+    with S.db() as d:
+        get_interview(d,cid,i,u,writing=True)
+        participant(d,i,j)
+        d.run('UPDATE participants SET name=? WHERE id=?',(S.encrypt(b.name),j))
+        return participants(d,i)
+@app.delete('/cases/{cid}/interviews/{i}/participants/{j}')
+def participant_remove(cid:str,i:str,j:str,u=Depends(writer)):
+    with S.db() as d:
+        not_confirmed(get_interview(d,cid,i,u,writing=True))
+        r=participant(d,i,j)
+        if r['intro_evidence_id']:
+            d.run('DELETE FROM tia_evidence WHERE id=? AND case_id=?',(r['intro_evidence_id'],cid))
+        d.run('DELETE FROM participants WHERE id=?',(j,))
+        return participants(d,i)
+@app.post('/cases/{cid}/interviews/{i}/participants/{j}/voice')
+async def participant_voice(cid:str,i:str,j:str,file:UploadFile=File(...),u=Depends(writer)):
+    """Keep the introduction as a recording of consent, and measure the voice from it on this server."""
+    ext=Path(file.filename or '').suffix.lower()
+    if ext not in media.AUDIO:
+        error(415,'Audio recording required')
+    with S.db() as d:
+        not_confirmed(get_interview(d,cid,i,u,writing=True))
+        r=participant(d,i,j)
+        if not consent(d,cid,'media'):
+            error(403,'Record media consent first')
+    if not speakers.ready():
+        error(503,'Speaker separation is not installed on this server / Kutenganisha wasemaji hakujawekwa kwenye server')
+    data=await file.read(3*1024*1024+1)
+    if not data or len(data)>3*1024*1024:
+        error(413,'Introduction is too long')
+    def measure():
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/('intro'+ext)
+            path.write_bytes(data)
+            return speakers.sample(path)
+    try:
+        voice=await asyncio.to_thread(measure)
+    except ValueError as e:
+        error(422,str(e))
+    except Exception:
+        error(422,'The recording could not be read / Rekodi haikusomeka')
+    k=S.uid()
+    with S.db() as d:
+        not_confirmed(get_interview(d,cid,i,u,writing=True))
+        participant(d,i,j)
+        if r['intro_evidence_id']:
+            d.run('DELETE FROM tia_evidence WHERE id=? AND case_id=?',(r['intro_evidence_id'],cid))
+        d.run('INSERT INTO tia_evidence(id,case_id,filename,content,sha256,created_at,mime,raw,status,extraction) VALUES(?,?,?,?,?,?,?,?,?,?)',(k,cid,'introduction-'+k[:8]+ext,S.encrypt('Spoken introduction and consent'),S.digest(data),S.now(),media.TYPES[ext],S.encrypt(data),'unverified','media_metadata'))
+        d.run("INSERT INTO interview_media(evidence_id,interview_id,recording_role) VALUES(?,?,'intro')",(k,i))
+        d.run('UPDATE participants SET voiceprint=?,intro_evidence_id=? WHERE id=?',(transcripts.pack(voice),k,j))
+        audit(d,u,'participant_introduced',j,i)
+        return participants(d,i)
+
+# The conversation built from the recordings.
+class PrepareIn(Model):
+    again:bool=False
+class UtteranceIn(Model):
+    text:str|None=Field(default=None,max_length=5000)
+    participant_id:str|None=Field(default=None,max_length=64)
+    whole_voice:bool=False
+def transcript_view(d,inv):
+    rows=transcripts.conversation(d,inv['id'])
+    clips=transcripts.recordings(d,inv['id'])
+    return {'state':inv['transcript_state'],'note':inv['transcript_note'],'participants':participants(d,inv['id']),'utterances':rows,'recordings':len(clips),'new_recordings':sum(not c['analysed'] for c in clips),'unwritten':sum(r['text_state']!='done' and not r['text'] for r in rows),'speakers_ready':speakers.ready(),'text_ready':speech.configured()}
+@app.get('/cases/{cid}/interviews/{i}/transcript')
+def transcript_get(cid:str,i:str,u=Depends(user)):
+    with S.db() as d:
+        inv=get_interview(d,cid,i,u)
+        if not consent(d,cid,'media'):
+            error(403,'Media consent required')
+        return transcript_view(d,inv)
+@app.post('/cases/{cid}/interviews/{i}/transcript',status_code=202)
+def transcript_prepare(cid:str,i:str,b:PrepareIn,u=Depends(writer)):
+    limit('transcript:'+u['id'],30,3600)
+    with S.db() as d:
+        not_confirmed(get_interview(d,cid,i,u,writing=True))
+        if not consent(d,cid,'media'):
+            error(403,'Media consent required')
+        if not transcripts.recordings(d,i):
+            error(422,'No recordings yet / Hakuna rekodi bado')
+        if b.again:
+            d.run('DELETE FROM utterances WHERE interview_id=?',(i,))
+            d.run('UPDATE interview_media SET analysed=0 WHERE interview_id=?',(i,))
+        audit(d,u,'transcript_prepared',i)
+    transcripts.enqueue(i)
+    return {'state':'queued'}
+@app.patch('/cases/{cid}/interviews/{i}/transcript/{j}')
+def transcript_edit(cid:str,i:str,j:str,b:UtteranceIn,u=Depends(writer)):
+    with S.db() as d:
+        inv=get_interview(d,cid,i,u,writing=True)
+        not_confirmed(inv)
+        r=d.one('SELECT id,voice_key FROM utterances WHERE id=? AND interview_id=?',(j,i))
+        if not r:
+            error(404,'Part not found')
+        if b.text is not None:
+            d.run("UPDATE utterances SET text=?,text_state='done',edited=1 WHERE id=?",(S.encrypt(b.text) if b.text else '',j))
+        if b.participant_id:
+            participant(d,i,b.participant_id)
+            where,args=('interview_id=? AND voice_key=?',(i,r['voice_key'])) if b.whole_voice else ('id=?',(j,))
+            d.run('UPDATE utterances SET participant_id=?,sure=1 WHERE '+where,(b.participant_id,*args))
+        return transcript_view(d,inv)
+@app.post('/cases/{cid}/interviews/{i}/transcript/confirm')
+def transcript_confirm(cid:str,i:str,u=Depends(writer)):
+    """Only the interviewee's words become statements. Interviewers' words are kept as the questions."""
+    with S.db() as d:
+        inv=get_interview(d,cid,i,u,writing=True)
+        not_confirmed(inv)
+        person=next((p for p in participants(d,i) if p['role']=='interviewee'),None)
+        if not person:
+            error(422,'Add the interviewee first / Weka jina la mhojiwa kwanza')
+        rows=transcripts.conversation(d,i)
+        if any(r['text'] and not r['participant_id'] for r in rows):
+            error(422,'Choose who is speaking in every part / Chagua msemaji kwa kila sehemu')
+        pairs=transcripts.exchanges(rows,person['id'])
+        if not pairs:
+            error(422,"The interviewee's words are missing / Maneno ya mhojiwa hayapo")
+        for question,answer,ids in pairs:
+            question=question[:1000] or 'Maelezo ya mhojiwa'
+            for k in range(0,len(answer),5000):
+                c=add_claim(d,cid,ClaimIn(text=answer[k:k+5000],source=('Interview: '+inv['title']+' / '+question)[:300],speaker=person['name']))
+                d.run("INSERT INTO turns(id,interview_id,question,answer,claim_id,created_at,origin) VALUES(?,?,?,?,?,?,'transcript')",(S.uid(),i,S.encrypt(question),S.encrypt(answer[k:k+5000]),c['id'],S.now()))
+                if not k:
+                    for x in ids:
+                        d.run('UPDATE utterances SET claim_id=? WHERE id=?',(c['id'],x))
+        d.run("UPDATE interviews SET transcript_state='confirmed',transcript_note='' WHERE id=?",(i,))
+        # The measurements have done their job. The spoken introductions stay as the record of consent.
+        d.run("UPDATE participants SET voiceprint='' WHERE interview_id=?",(i,))
+        audit(d,u,'transcript_confirmed',i,str(len(pairs)))
+        return transcript_view(d,{**inv,'transcript_state':'confirmed','transcript_note':''})
+@app.post('/cases/{cid}/interviews/{i}/transcript/reopen')
+def transcript_reopen(cid:str,i:str,u=Depends(writer)):
+    with S.db() as d:
+        inv=get_interview(d,cid,i,u,writing=True)
+        if inv['transcript_state']!='confirmed':
+            error(409,'The conversation is not confirmed')
+        made=[r['claim_id'] for r in d.all("SELECT claim_id FROM turns WHERE interview_id=? AND origin='transcript'",(i,))]
+        if any(d.one("SELECT id FROM claims WHERE id=? AND review_status<>'unverified'",(c,)) for c in made):
+            error(409,'Some statements were already reviewed. Edit those statements instead. / Baadhi ya kauli zimeshahakikiwa. Hariri kauli hizo.')
+        for c in made:
+            d.run('DELETE FROM turns WHERE interview_id=? AND claim_id=?',(i,c))
+            d.run('DELETE FROM claims WHERE id=? AND case_id=?',(c,cid))
+        d.run('UPDATE utterances SET claim_id=NULL WHERE interview_id=?',(i,))
+        d.run("UPDATE interviews SET transcript_state='ready' WHERE id=?",(i,))
+        audit(d,u,'transcript_reopened',i)
+        return transcript_view(d,{**inv,'transcript_state':'ready'})
 class StudioEvent(Model):
     id:str=Field(pattern=r'^[a-zA-Z0-9-]{16,80}$')
     kind:Literal['draft','mark','clip','signal_sample']
@@ -711,8 +876,7 @@ class StudioEvent(Model):
 @app.post('/cases/{cid}/interviews/{i}/studio-events')
 def studio_event(cid:str,i:str,b:StudioEvent,u=Depends(writer)):
     limit('studio-event:'+u['id'],1200,3600)
-    allowed={'dbfs','periodic_hz','frame_change','lip_open_ratio','eye_open_ratio','head_displacement','pose_displacement'}
-    import math
+    allowed={'dbfs','periodic_hz','frame_change','lip_open_ratio','eye_open_ratio','head_displacement','pose_displacement','face_movement','body_movement','blinks_per_minute'}
     if any(k not in allowed or not math.isfinite(v) or abs(v)>1000 for k,v in b.measurements.items()):
         error(422,'Invalid measurement')
     if b.kind=='clip' and not b.evidence_id:
@@ -726,7 +890,7 @@ def studio_event(cid:str,i:str,b:StudioEvent,u=Depends(writer)):
         if not consent(d,cid,'media'):
             error(403,'Recording consent required')
         if b.kind=='draft' and not consent(d,cid,'external_ai'):
-            error(403,'External AI consent required')
+            error(403,'External AI consent required / Ridhaa ya AI ya nje inahitajika')
         if b.evidence_id and not d.one('SELECT evidence_id FROM interview_media WHERE interview_id=? AND evidence_id=?',(i,b.evidence_id)):
             error(422,'Recording not linked to interview')
         existing=d.one('SELECT interview_id FROM studio_events WHERE id=?',(b.id,))
@@ -760,11 +924,10 @@ def studio_report(cid:str,i:str,u=Depends(user)):
                 phrase=brain.normalize(claim['text'])
                 if len(phrase)>=20 and phrase in content:
                     source_matches.append({'claim_id':claim['id'],'evidence_id':e['id'],'filename':e['filename'],'status':e['status']})
-        return {'source_matches':source_matches[:100],'interview':inv,'turns':turns,'claims':[c for c in all_claims if c['id'] in relevant],'counts':{'supported':sum(c['review_status']=='supported' for c in own),'contradicted':sum(c['review_status']=='contradicted' for c in own),'unverified':sum(c['review_status']=='unverified' for c in own),'potential_conflicts':len(conflicts)},'conflicts':conflicts,'events':events,'recordings':recordings,'evidence':evidence,'notice':'Drafts and measurements are not evidence of deception; review original records and context.'}
+        return {'participants':participants(d,i),'source_matches':source_matches[:100],'interview':inv,'turns':turns,'claims':[c for c in all_claims if c['id'] in relevant],'counts':{'supported':sum(c['review_status']=='supported' for c in own),'contradicted':sum(c['review_status']=='contradicted' for c in own),'unverified':sum(c['review_status']=='unverified' for c in own),'potential_conflicts':len(conflicts)},'conflicts':conflicts,'events':events,'recordings':recordings,'evidence':evidence,'notice':'Drafts and measurements are not evidence of deception; review original records and context.'}
 
 @app.get('/cases/{cid}/interviews/{i}/studio-report.docx')
 def studio_docx(cid:str,i:str,u=Depends(user)):
-    import io
     from docx import Document
     r=studio_report(cid,i,u)
     doc=Document()
@@ -772,6 +935,10 @@ def studio_docx(cid:str,i:str,u=Depends(user)):
     doc.add_paragraph(r['interview']['title'])
     doc.add_paragraph(r['interview'].get('objective',''))
     doc.add_paragraph(r['notice'])
+    if r['participants']:
+        doc.add_heading('Participants',1)
+        for x in r['participants']:
+            doc.add_paragraph(x['name']+' — '+x['role'])
     doc.add_heading('Summary',1)
     for k,v in r['counts'].items():
         doc.add_paragraph(f"{k.replace('_',' ').title()}: {v}")
@@ -801,23 +968,6 @@ def studio_docx(cid:str,i:str,u=Depends(user)):
     doc.save(output)
     return Response(output.getvalue(),media_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document',headers={'Content-Disposition':f'attachment; filename="interview-{i}.docx"'})
 
-@app.post('/cases/{cid}/interviews/{i}/visual-frame')
-async def studio_frame(cid:str,i:str,file:UploadFile=File(...),u=Depends(writer)):
-    limit('studio-frame:'+u['id'],1200,3600)
-    with S.db() as d:
-        inv=get_interview(d,cid,i,u)
-        if inv.get('mode')!='video' or not consent(d,cid,'media'):
-            error(403,'Video permission required')
-    data=await file.read(300001)
-    if len(data)>300000:
-        error(413,'Frame too large')
-    if not (vision.model_status()['face_landmarks'] or vision.model_status()['pose_landmarks']):
-        error(503,'Visual models not configured')
-    try:
-        return await asyncio.to_thread(vision.live_geometry,data)
-    except Exception:
-        error(422,'Visual frame could not be processed')
-
 class DraftQuestion(Model):
     text:str=Field(min_length=1,max_length=5000)
     language:Literal['sw','en']='sw'
@@ -832,7 +982,8 @@ def draft_questions(cid:str,i:str,b:DraftQuestion,u=Depends(writer)):
         claims=case_claims(d,cid)
         # Draft text is an unreviewed prompt, never inserted as a claim.
         draft={'id':'draft','claim_id':'draft','question':'','answer':b.text}
-        return copilot.suggestions(inv,turns+[draft],claims,b.language)
+        earlier=[json.loads(S.decrypt(x['payload']))['text'] for x in d.all("SELECT payload FROM studio_events WHERE interview_id=? AND kind='draft' ORDER BY created_at DESC LIMIT 60",(i,))]
+        return {**copilot.suggestions(inv,turns+[draft],claims,b.language),'conflicts':statements.against(b.text,earlier,claims)}
 
 @app.get('/cases/{cid}/interviews/{i}/suggestions')
 def interview_suggestions(cid:str,i:str,language:Literal['sw','en']='sw',u=Depends(user)):
@@ -847,7 +998,7 @@ def external_questions(cid:str,i:str,b:LangIn,u=Depends(writer)):
     with S.db() as d:
         inv=get_interview(d,cid,i,u)
         if not consent(d,cid,'external_ai'):
-            error(403,'External AI consent required')
+            error(403,'External AI consent required / Ridhaa ya AI ya nje inahitajika')
         turns=interview_turns(d,i)
         claims,_=records(d,cid,u)
         related={t['claim_id'] for t in turns[-20:]}
@@ -945,7 +1096,7 @@ def compare_recordings(cid:str,i:str,u=Depends(user)):
         get_interview(d,cid,i,u)
         if not consent(d,cid,'media'):
             error(403,'Media consent required')
-        rows=d.all('SELECT m.recording_role,e.id,e.filename FROM interview_media m JOIN tia_evidence e ON e.id=m.evidence_id WHERE m.interview_id=? ORDER BY e.created_at',(i,))
+        rows=d.all("SELECT m.recording_role,e.id,e.filename FROM interview_media m JOIN tia_evidence e ON e.id=m.evidence_id WHERE m.interview_id=? AND m.recording_role<>'intro' ORDER BY e.created_at",(i,))
         output=[]
         for row in rows[:50]:
             a=d.one("SELECT result FROM media_observations WHERE evidence_id=? AND kind='audio' ORDER BY created_at DESC LIMIT 1",(row['id'],))
@@ -954,7 +1105,6 @@ def compare_recordings(cid:str,i:str,u=Depends(user)):
                 output.append({**row,'rms_dbfs':f['rms_dbfs'],'periodic_hz':f['periodic_hz_median'],'decoded_seconds':f['decoded_seconds']})
         refs=[x for x in output if x['recording_role']=='baseline']
         if refs:
-            import statistics
             reference=round(statistics.median(x['rms_dbfs'] for x in refs),1)
             periods=[x['periodic_hz'] for x in refs if x['periodic_hz'] is not None]
             ref_hz=statistics.median(periods) if periods else None
@@ -1041,7 +1191,7 @@ async def live_transcription_socket(ws:WebSocket,cid:str,i:str):
     except Exception:
         # Never relay raw upstream error details because they can contain secrets or audio-related data.
         try:
-            await ws.send_json({'type':'error','message':'Live transcription unavailable or interrupted. Review any partial transcript.'})
+            await ws.send_json({'type':'error','message':'Live words stopped. The recording continues. / Maneno ya sasa yamesimama. Rekodi inaendelea.'})
             await ws.close(code=1011)
         except Exception:
             pass
@@ -1051,7 +1201,7 @@ async def live_transcription_socket(ws:WebSocket,cid:str,i:str):
                 live_accounts.discard(registered)
 @app.get('/api/capabilities')
 def capabilities(u=Depends(user)):
-    return {'vision':vision.model_status(),'external_transcription':bool(os.getenv('OPENAI_API_KEY')),'live_transcription_configured':bool(os.getenv('OPENAI_API_KEY')),'local_audio':bool(__import__('shutil').which('ffmpeg')),'question_copilot':'local rules + optional consent-gated provider','scientific_validation':False}
+    return {'vision':vision.model_status(),'face_on_device':(FACE_FILES/'face_mesh.js.gz').is_file(),'external_transcription':speech.configured(),'speakers':speakers.ready(),'text_model':brain.text_model(),'transcription_model':speech.model(),'live_transcription_configured':bool(os.getenv('OPENAI_API_KEY')),'local_audio':bool(shutil.which('ffmpeg')),'question_copilot':'local rules + optional consent-gated provider','scientific_validation':False}
 @app.get('/cases/{cid}/report')
 def report(cid:str,u=Depends(user)):
     with S.db() as d:
@@ -1285,7 +1435,7 @@ def audits(u=Depends(admin)):
         return d.all('SELECT a.* FROM tia_audit a WHERE a.actor IN (SELECT id FROM users WHERE organization_id IS NULL) ORDER BY created_at DESC LIMIT 300')
 @app.get('/api/admin/system')
 def system(u=Depends(admin)):
-    return {'engine':brain.VERSION,'provider_configured':bool(os.getenv('OPENAI_API_KEY')),'provider_model':os.getenv('OPENAI_MODEL','gpt-4.1-mini'),'database':'postgresql' if S.POSTGRES else 'sqlite','modules':brain.MODULES,'modes':list(brain.MODES),'media_tools':{k:bool(__import__('shutil').which(k)) for k in ('ffmpeg','ffprobe','tesseract')}}
+    return {'engine':brain.VERSION,'provider_configured':bool(os.getenv('OPENAI_API_KEY')),'provider_model':brain.text_model(),'database':'postgresql' if S.POSTGRES else 'sqlite','modules':brain.MODULES,'modes':list(brain.MODES),'media_tools':{k:bool(shutil.which(k)) for k in ('ffmpeg','ffprobe','tesseract')}}
 @app.post('/api/admin/evaluate')
 def evaluate(u=Depends(admin)):
     from .evaluation import run,media_regression
@@ -1317,6 +1467,18 @@ class OrgSettings(Model):
     status:Literal['pending','active','suspended']='active'
     plan:Literal['Personal','Professional','Business','Enterprise']
     expires_on:str=Field(default='',max_length=10)
+    name:str|None=Field(default=None,min_length=2,max_length=150)
+    contact:str|None=Field(default=None,min_length=3,max_length=150)
+class RenewIn(Model):
+    months:int=Field(ge=1,le=36)
+    plan:Literal['Personal','Professional','Business','Enterprise']
+    amount_minor:int=Field(default=0,ge=0,le=10**12)
+    currency:Literal['TZS','USD','EUR']='TZS'
+    reference:str=Field(default='',max_length=120)
+class MemberRole(Model):
+    org_role:Literal['org_admin','branch_manager','department_manager','investigator','analyst','reviewer','viewer']
+    branch_id:str|None=None
+    department_id:str|None=None
 class UnitIn(Model):
     name:str=Field(min_length=2,max_length=120)
     branch_id:str|None=None
@@ -1334,7 +1496,6 @@ class PaymentIn(Model):
     reference:str=Field(min_length=2,max_length=120)
     paid_on:str=Field(min_length=10,max_length=10)
 def valid_date(value):
-    import datetime
     try:
         if datetime.date.fromisoformat(value).isoformat()!=value:
             raise ValueError()
@@ -1344,7 +1505,7 @@ def check_username(d,name):
     if not re.fullmatch(r'[a-zA-Z0-9_.-]{3,64}',name):
         error(422,'Use letters, numbers, dot, hyphen or underscore')
     if d.one('SELECT id FROM users WHERE username=?',(name.lower(),)):
-        error(409,'Username exists')
+        error(409,'Username exists / Jina hilo limeshatumika')
 def register_workspace(d,b):
     check_username(d,b.username)
     oid=S.uid()
@@ -1408,6 +1569,8 @@ def commercial(u=Depends(admin)):
         (SELECT COUNT(*) FROM tia_analyses a JOIN cases c ON c.id=a.case_id WHERE c.organization_id=o.id) AS analyses,
         (SELECT COUNT(*) FROM tia_evidence e JOIN cases c ON c.id=e.case_id WHERE c.organization_id=o.id AND (e.mime LIKE 'audio/%' OR e.mime LIKE 'video/%')) AS recordings,
         (SELECT COUNT(*) FROM departments x WHERE x.organization_id=o.id) AS departments,
+        (SELECT MAX(l.created_at) FROM tia_audit l JOIN users u ON u.id=l.actor WHERE u.organization_id=o.id AND l.action='login') AS last_activity,
+        (SELECT MAX(p.paid_on) FROM commercial_payments p WHERE p.organization_id=o.id) AS last_paid,
         (SELECT COUNT(*) FROM tia_evidence e JOIN cases c ON c.id=e.case_id WHERE c.organization_id=o.id) AS evidence,
         (SELECT COUNT(*) FROM sessions s JOIN users u ON u.id=s.user_id WHERE u.organization_id=o.id AND s.expires>?) AS sessions
         FROM organizations o ORDER BY created_at DESC""",(int(time.time()),))
@@ -1419,6 +1582,9 @@ def commercial_status(oid:str,b:OrgSettings,u=Depends(admin)):
         if not d.one('SELECT id FROM organizations WHERE id=?',(oid,)):
             error(404,'Organization not found')
         d.run('UPDATE organizations SET status=?,plan=?,expires_on=? WHERE id=?',(b.status,b.plan,b.expires_on,oid))
+        for column in ('name','contact'):
+            if getattr(b,column):
+                d.run(f'UPDATE organizations SET {column}=? WHERE id=?',(getattr(b,column),oid))
         if b.status!='active':
             d.run('DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE organization_id=?)',(oid,))
         audit(d,u,'organization_status',oid,b.status)
@@ -1482,13 +1648,30 @@ def create_department(b:UnitIn,u=Depends(user)):
         d.run('INSERT INTO departments(id,organization_id,branch_id,name,created_at) VALUES(?,?,?,?,?)',(i,oid,b.branch_id,b.name,S.now()))
         audit(d,u,'department_created',i)
     return {'id':i}
+def check_unit(d,oid,role,bid,did):
+    if bid and not d.one('SELECT id FROM branches WHERE id=? AND organization_id=?',(bid,oid)):
+        error(422,'Invalid branch')
+    if did and not d.one('SELECT id FROM departments WHERE id=? AND branch_id=? AND organization_id=?',(did,bid,oid)):
+        error(422,'Invalid department')
+    if role=='branch_manager' and (not bid or did):
+        error(422,'Branch manager requires branch only / Meneja wa tawi anahitaji tawi tu')
+    if role=='department_manager' and not did:
+        error(422,'Department required / Chagua kitengo')
+    if role=='org_admin' and (bid or did):
+        error(422,'Organization admin has no unit restriction / Admin wa taasisi hawekewi tawi wala kitengo')
+def add_member(d,oid,b,bid,did):
+    if d.one('SELECT kind FROM organizations WHERE id=?',(oid,))['kind']=='individual':
+        error(403,'Personal accounts have one user. Ask for an organization account. / Akaunti binafsi ni ya mtumiaji mmoja.')
+    check_unit(d,oid,b.org_role,bid,did)
+    check_username(d,b.username)
+    i=S.uid()
+    d.run('INSERT INTO users(id,username,password_hash,role,created_at,organization_id,branch_id,department_id,org_role) VALUES(?,?,?,?,?,?,?,?,?)',(i,b.username.lower(),S.password_hash(b.password),'viewer' if b.org_role in E.READONLY else 'analyst',S.now(),oid,bid,did,b.org_role))
+    return i
 @app.post('/api/workspace/members',status_code=201)
 def member_create(b:MemberIn,u=Depends(user)):
     with S.db() as d:
         u=E.manager(d,u)
         oid=u['organization_id']
-        if d.one('SELECT kind FROM organizations WHERE id=?',(oid,))['kind']=='individual':
-            error(403,'Personal accounts have one user. Ask for an organization account. / Akaunti binafsi ni ya mtumiaji mmoja.')
         r=u['org_role']
         if r!='org_admin' and b.org_role in ('org_admin','branch_manager'):
             error(403,'Cannot grant senior role')
@@ -1498,19 +1681,7 @@ def member_create(b:MemberIn,u=Depends(user)):
         did=b.department_id or (u['department_id'] if r=='department_manager' else None)
         if r!='org_admin' and bid!=u['branch_id'] or r=='department_manager' and did!=u['department_id']:
             error(403,'Outside scope')
-        if bid and not d.one('SELECT id FROM branches WHERE id=? AND organization_id=?',(bid,oid)):
-            error(422,'Invalid branch')
-        if did and not d.one('SELECT id FROM departments WHERE id=? AND branch_id=? AND organization_id=?',(did,bid,oid)):
-            error(422,'Invalid department')
-        if b.org_role=='branch_manager' and (not bid or did):
-            error(422,'Branch manager requires branch only')
-        if b.org_role=='department_manager' and not did:
-            error(422,'Department required')
-        if b.org_role=='org_admin' and (bid or did):
-            error(422,'Organization admin has no unit restriction')
-        check_username(d,b.username)
-        i=S.uid()
-        d.run('INSERT INTO users(id,username,password_hash,role,created_at,organization_id,branch_id,department_id,org_role) VALUES(?,?,?,?,?,?,?,?,?)',(i,b.username.lower(),S.password_hash(b.password),'viewer' if b.org_role in E.READONLY else 'analyst',S.now(),oid,bid,did,b.org_role))
+        i=add_member(d,oid,b,bid,did)
         audit(d,u,'member_created',i)
     return {'id':i}
 def managed_member(d,u,i):
@@ -1547,17 +1718,100 @@ def customer_members(oid:str,u=Depends(admin)):
             FROM users u LEFT JOIN branches b ON b.id=u.branch_id AND b.organization_id=u.organization_id
             LEFT JOIN departments x ON x.id=u.department_id AND x.organization_id=u.organization_id
             WHERE u.organization_id=? ORDER BY u.username""",(oid,))
-@app.post('/api/commercial/organizations/{oid}/members/{i}/reset')
-def customer_owner_reset(oid:str,i:str,b:PasswordIn,u=Depends(admin)):
-    """Recovery for a customer's own administrator only; they reset everyone else themselves."""
+# Platform administration of customer users. Every change is also written to the customer's own log.
+# None of these routes return case, statement or recording content.
+def customer(d,oid):
+    o=d.one('SELECT * FROM organizations WHERE id=?',(oid,))
+    if not o:
+        error(404,'Organization not found')
+    return o
+def customer_member(d,oid,i):
+    m=d.one('SELECT id,username,org_role,active FROM users WHERE id=? AND organization_id=?',(i,oid))
+    if not m:
+        error(404,'User not found')
+    return m
+def keep_an_admin(d,oid,i):
+    if not d.one("SELECT id FROM users WHERE organization_id=? AND org_role='org_admin' AND active=1 AND id<>?",(oid,i)):
+        error(409,'The customer needs at least one active administrator / Mteja lazima abaki na admin mmoja anayefanya kazi')
+def platform_log(d,u,member,action,oid):
+    audit(d,u,action,member,oid)
+    S.log(d,member,action+'_by_platform',member)
+@app.get('/api/commercial/organizations/{oid}')
+def customer_detail(oid:str,u=Depends(admin)):
     with S.db() as d:
-        if not d.one("SELECT id FROM users WHERE id=? AND organization_id=? AND org_role='org_admin'",(i,oid)):
-            error(404,'Organization administrator not found')
+        o=customer(d,oid)
+        return {'organization':o,
+            'branches':d.all('SELECT id,name FROM branches WHERE organization_id=? ORDER BY name',(oid,)),
+            'departments':d.all('SELECT id,name,branch_id FROM departments WHERE organization_id=? ORDER BY name',(oid,)),
+            'members':d.all("""SELECT u.id,u.username,u.org_role,u.active,u.created_at,u.branch_id,u.department_id,
+                (SELECT MAX(l.created_at) FROM tia_audit l WHERE l.actor=u.id AND l.action='login') AS last_login,
+                (SELECT MAX(t.accepted_at) FROM terms_acceptances t WHERE t.user_id=u.id) AS terms_accepted
+                FROM users u WHERE u.organization_id=? ORDER BY u.username""",(oid,)),
+            'payments':d.all('SELECT * FROM commercial_payments WHERE organization_id=? ORDER BY paid_on DESC,created_at DESC LIMIT 100',(oid,)),
+            'usage':{'cases':d.one('SELECT COUNT(*) AS n FROM cases WHERE organization_id=?',(oid,))['n'],
+                'interviews':d.one('SELECT COUNT(*) AS n FROM interviews i JOIN cases c ON c.id=i.case_id WHERE c.organization_id=?',(oid,))['n'],
+                'files':d.one('SELECT COUNT(*) AS n FROM tia_evidence e JOIN cases c ON c.id=e.case_id WHERE c.organization_id=?',(oid,))['n'],
+                'stored_bytes':d.one('SELECT COALESCE(SUM(LENGTH(e.raw)),0) AS n FROM tia_evidence e JOIN cases c ON c.id=e.case_id WHERE c.organization_id=?',(oid,))['n']*3//4},
+            'activity':d.all('SELECT l.action,l.created_at,u.username FROM tia_audit l JOIN users u ON u.id=l.actor WHERE u.organization_id=? ORDER BY l.created_at DESC LIMIT 50',(oid,))}
+@app.get('/api/commercial/revenue')
+def revenue(u=Depends(admin)):
+    month=S.now()[:7]
+    with S.db() as d:
+        return {'month':month,'totals':d.all('SELECT currency,SUM(amount_minor) AS total,SUM(CASE WHEN paid_on LIKE ? THEN amount_minor ELSE 0 END) AS this_month FROM commercial_payments GROUP BY currency ORDER BY currency',(month+'%',))}
+@app.post('/api/commercial/organizations/{oid}/renew')
+def renew(oid:str,b:RenewIn,u=Depends(admin)):
+    """Extend from the current expiry (or today when it has lapsed), activate, and record the payment."""
+    if b.amount_minor and len(b.reference)<2:
+        error(422,'Payment reference required / Weka rejea ya malipo')
+    with S.db() as d:
+        o=customer(d,oid)
+        today=datetime.date.today()
+        start=max(today,datetime.date.fromisoformat(o['expires_on'])) if o['expires_on'] else today
+        n=start.year*12+start.month-1+b.months
+        year,month=divmod(n,12)
+        end=datetime.date(year,month+1,min(start.day,calendar.monthrange(year,month+1)[1])).isoformat()
+        if b.amount_minor:
+            if d.one('SELECT id FROM commercial_payments WHERE organization_id=? AND reference=?',(oid,b.reference)):
+                error(409,'Payment reference already recorded / Rejea hii ya malipo tayari imetumika')
+            d.run('INSERT INTO commercial_payments(id,organization_id,amount_minor,currency,reference,paid_on,created_at) VALUES(?,?,?,?,?,?,?)',(S.uid(),oid,b.amount_minor,b.currency,b.reference,today.isoformat(),S.now()))
+        d.run("UPDATE organizations SET status='active',plan=?,expires_on=? WHERE id=?",(b.plan,end,oid))
+        audit(d,u,'subscription_renewed',oid,f'{b.months} months to {end}')
+    return {'expires_on':end}
+@app.post('/api/commercial/organizations/{oid}/members',status_code=201)
+def customer_member_create(oid:str,b:MemberIn,u=Depends(admin)):
+    with S.db() as d:
+        customer(d,oid)
+        i=add_member(d,oid,b,b.branch_id or None,b.department_id or None)
+        platform_log(d,u,i,'member_created',oid)
+    return {'id':i}
+@app.patch('/api/commercial/organizations/{oid}/members/{i}')
+def customer_member_role(oid:str,i:str,b:MemberRole,u=Depends(admin)):
+    with S.db() as d:
+        customer_member(d,oid,i)
+        bid,did=b.branch_id or None,b.department_id or None
+        check_unit(d,oid,b.org_role,bid,did)
+        if b.org_role!='org_admin':
+            keep_an_admin(d,oid,i)
+        d.run('UPDATE users SET org_role=?,role=?,branch_id=?,department_id=? WHERE id=?',(b.org_role,'viewer' if b.org_role in E.READONLY else 'analyst',bid,did,i))
+        platform_log(d,u,i,'member_role_changed',oid)
+    return {'ok':True}
+@app.post('/api/commercial/organizations/{oid}/members/{i}/toggle')
+def customer_member_toggle(oid:str,i:str,u=Depends(admin)):
+    with S.db() as d:
+        m=customer_member(d,oid,i)
+        if m['active']:
+            keep_an_admin(d,oid,i)
+        d.run('UPDATE users SET active=? WHERE id=?',(1-m['active'],i))
+        d.run('DELETE FROM sessions WHERE user_id=?',(i,))
+        platform_log(d,u,i,'member_status',oid)
+    return {'active':1-m['active']}
+@app.post('/api/commercial/organizations/{oid}/members/{i}/reset')
+def customer_member_reset(oid:str,i:str,b:PasswordIn,u=Depends(admin)):
+    with S.db() as d:
+        customer_member(d,oid,i)
         d.run('UPDATE users SET password_hash=?,mfa_secret=NULL WHERE id=?',(S.password_hash(b.password),i))
         d.run('DELETE FROM sessions WHERE user_id=?',(i,))
-        audit(d,u,'customer_admin_reset',i,oid)
-        # Also visible in the customer's own activity log.
-        S.log(d,i,'password_reset_by_platform',i)
+        platform_log(d,u,i,'password_reset',oid)
     return {'ok':True}
 @app.post('/api/workspace/members/{i}/reset')
 def member_reset(i:str,b:PasswordIn,u=Depends(user)):

@@ -9,7 +9,7 @@
   const button = document.getElementById('publicLang');
   function show() {
     document.documentElement.lang = current;
-    document.querySelectorAll('[data-terms]').forEach(x => x.hidden = x.dataset.terms !== current);
+    document.querySelectorAll('[data-terms]').forEach(x => (x.hidden = x.dataset.terms !== current));
     button.textContent = current === 'sw' ? 'EN' : 'SW';
   }
   button.onclick = () => {

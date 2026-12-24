@@ -28,7 +28,7 @@ def decrypt(x):
 def decrypt_bytes(x):
     return cipher().decrypt(x[4:].encode()) if x and x.startswith('enc:') else b''
 # Free-text fields holding what people said. Encrypted at rest; legacy plaintext rows stay readable.
-SEALED={'claims':('text','source','speaker','reviewed_reason'),'turns':('question','answer'),'interviews':('objective','context'),'tia_evidence':('review_reason',),'demo_requests':('contact','purpose')}
+SEALED={'participants':('name',),'utterances':('text',),'claims':('text','source','speaker','reviewed_reason'),'turns':('question','answer'),'interviews':('objective','context'),'tia_evidence':('review_reason',),'demo_requests':('contact','purpose')}
 def unseal(table,rows):
     """Decrypt the protected columns that are present in the given row or rows."""
     for r in ([rows] if isinstance(rows,dict) else rows or []):
@@ -111,6 +111,8 @@ SCHEMA=[
 """CREATE TABLE IF NOT EXISTS app_settings(k TEXT PRIMARY KEY,v TEXT NOT NULL)""",
 ]
 SCHEMA += [
+"""CREATE TABLE IF NOT EXISTS participants(id TEXT PRIMARY KEY,interview_id TEXT NOT NULL REFERENCES interviews(id) ON DELETE CASCADE,name TEXT NOT NULL,role TEXT NOT NULL,voiceprint TEXT NOT NULL DEFAULT '',intro_evidence_id TEXT REFERENCES tia_evidence(id) ON DELETE SET NULL,created_at TEXT NOT NULL)""",
+"""CREATE TABLE IF NOT EXISTS utterances(id TEXT PRIMARY KEY,interview_id TEXT NOT NULL REFERENCES interviews(id) ON DELETE CASCADE,evidence_id TEXT NOT NULL REFERENCES tia_evidence(id) ON DELETE CASCADE,clip_at REAL NOT NULL,start_s REAL NOT NULL,end_s REAL NOT NULL,voice_key TEXT NOT NULL,participant_id TEXT REFERENCES participants(id) ON DELETE SET NULL,sure INTEGER NOT NULL DEFAULT 0,text TEXT NOT NULL DEFAULT '',text_state TEXT NOT NULL DEFAULT 'pending',edited INTEGER NOT NULL DEFAULT 0,claim_id TEXT,created_at TEXT NOT NULL)""",
 """CREATE TABLE IF NOT EXISTS demo_requests(id TEXT PRIMARY KEY,name TEXT NOT NULL,organization TEXT NOT NULL,kind TEXT NOT NULL,contact TEXT NOT NULL,purpose TEXT NOT NULL,terms_version TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'new',created_at TEXT NOT NULL)""",
 """CREATE TABLE IF NOT EXISTS terms_acceptances(user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,version TEXT NOT NULL,accepted_at TEXT NOT NULL,ip TEXT NOT NULL DEFAULT '',PRIMARY KEY(user_id,version))""",
 """CREATE TABLE IF NOT EXISTS organizations(id TEXT PRIMARY KEY,name TEXT NOT NULL,kind TEXT NOT NULL,contact TEXT NOT NULL DEFAULT '',plan TEXT NOT NULL,status TEXT NOT NULL,expires_on TEXT DEFAULT '',created_at TEXT NOT NULL)""",
@@ -118,7 +120,7 @@ SCHEMA += [
 """CREATE TABLE IF NOT EXISTS departments(id TEXT PRIMARY KEY,organization_id TEXT NOT NULL REFERENCES organizations(id),branch_id TEXT NOT NULL REFERENCES branches(id),name TEXT NOT NULL,created_at TEXT NOT NULL,UNIQUE(branch_id,name))""",
 """CREATE TABLE IF NOT EXISTS commercial_payments(id TEXT PRIMARY KEY,organization_id TEXT NOT NULL REFERENCES organizations(id),amount_minor BIGINT NOT NULL,currency TEXT NOT NULL,reference TEXT NOT NULL,paid_on TEXT NOT NULL,created_at TEXT NOT NULL,UNIQUE(organization_id,reference))""",
 ]
-ADD={'interviews':{'objective':"TEXT DEFAULT ''",'context':"TEXT DEFAULT ''",'mode':"TEXT DEFAULT 'audio'"},'cases':{'owner_id':'TEXT','description':"TEXT DEFAULT ''",'state':"TEXT DEFAULT 'open'"},
+ADD={'turns':{'origin':"TEXT NOT NULL DEFAULT ''"},'interview_media':{'analysed':'INTEGER NOT NULL DEFAULT 0'},'interviews':{'transcript_state':"TEXT NOT NULL DEFAULT 'none'",'transcript_note':"TEXT NOT NULL DEFAULT ''",'objective':"TEXT DEFAULT ''",'context':"TEXT DEFAULT ''",'mode':"TEXT DEFAULT 'audio'"},'cases':{'owner_id':'TEXT','description':"TEXT DEFAULT ''",'state':"TEXT DEFAULT 'open'"},
 'claims':{'speaker':"TEXT DEFAULT ''",'event_date':"TEXT DEFAULT ''"},
 'tia_evidence':{'mime':"TEXT DEFAULT 'text/plain'",'raw':"TEXT DEFAULT ''",'status':"TEXT DEFAULT 'unverified'",'review_reason':"TEXT DEFAULT ''",'extraction':"TEXT DEFAULT 'text'"},
 'tia_audit':{'actor':'TEXT','detail':"TEXT DEFAULT ''"}}
@@ -140,7 +142,7 @@ def init():
             for col,typ in cols.items():
                 if col not in existing:
                     d.run(f'ALTER TABLE {t} ADD COLUMN {col} {typ}')
-        for t,col in [('cases','organization_id'),('users','organization_id'),('cases','owner_id'),('claims','case_id'),('tia_evidence','case_id'),('tia_analyses','case_id'),('messages','chat_id'),('knowledge_chunks','source_id'),('consents','case_id'),('sessions','user_id')]:
+        for t,col in [('cases','organization_id'),('users','organization_id'),('cases','owner_id'),('claims','case_id'),('tia_evidence','case_id'),('tia_analyses','case_id'),('messages','chat_id'),('knowledge_chunks','source_id'),('consents','case_id'),('sessions','user_id'),('participants','interview_id'),('utterances','interview_id')]:
             d.run(f'CREATE INDEX IF NOT EXISTS idx_{t}_{col} ON {t}({col})')
         seal_existing(d)
         username=setting('ADMIN_USERNAME').strip().lower()

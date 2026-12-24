@@ -4,7 +4,7 @@ let publicLang = localStorage.getItem('tia-language') || 'en';
 if (!['en', 'sw'].includes(publicLang)) publicLang = 'en';
 let releaseData = null;
 const p$ = id => document.getElementById(id);
-const pl = (en, sw) => publicLang === 'sw' ? sw : en;
+const pl = (en, sw) => (publicLang === 'sw' ? sw : en);
 function renderReleases() {
   const ok = releaseData?.status === 'ok';
   for (const platform of ['android', 'ios']) {
@@ -26,11 +26,15 @@ function renderReleases() {
       version.textContent = platform === 'android' ? 'APK' : 'App Store / TestFlight';
     }
   }
-  p$('releaseStatus').textContent = !releaseData ? pl('Checking…', 'Inakagua…') : !ok ? pl('Unable to check availability.', 'Imeshindwa kukagua upatikanaji.') : '';
+  p$('releaseStatus').textContent = !releaseData
+    ? pl('Checking…', 'Inakagua…')
+    : !ok
+      ? pl('Unable to check availability.', 'Imeshindwa kukagua upatikanaji.')
+      : '';
 }
 function translatePublic() {
   document.documentElement.lang = publicLang;
-  document.querySelectorAll('[data-en][data-sw]').forEach(el => el.textContent = el.dataset[publicLang]);
+  document.querySelectorAll('[data-en][data-sw]').forEach(el => (el.textContent = el.dataset[publicLang]));
   p$('publicLang').textContent = publicLang === 'en' ? 'SW' : 'EN';
   p$('publicLang').setAttribute('aria-label', pl('Switch to Kiswahili', 'Badili kuwa English'));
   renderReleases();

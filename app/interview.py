@@ -32,7 +32,7 @@ def suggestions(brief, turns, claims, language='sw'):
     for issue in issues[:10]:
         linked=[ids[c] for c in issue['claim_ids'] if c in ids]
         if linked:
-            add('conflict','Do these statements refer to the same event and date? Please clarify the difference.','Je, kauli hizi zinahusu tukio na tarehe ileile? Tafadhali fafanua tofauti.',issue['finding'],linked)
+            add('conflict',issue['question'],issue['question_sw'],issue['finding_sw' if sw else 'finding']+' '+' / '.join(issue['quotes']),linked)
     if brief.get('context'):
         add('context','Which parts of your account could be checked against the existing case notes or records?','Ni sehemu gani za maelezo yako zinaweza kuhakikiwa kwa kutumia taarifa au rekodi za kesi zilizopo?', 'Case briefing supplied / Muktadha wa kesi umewekwa')
     add('evidence','What independent records or sources could help verify this account?','Rekodi au vyanzo gani huru vinaweza kusaidia kuhakiki maelezo haya?', 'Independent corroboration / Uhakiki huru')

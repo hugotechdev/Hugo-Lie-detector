@@ -1,5 +1,5 @@
 """Bounded document/media extraction. No emotion or deception inference."""
-import os, io, json, tempfile, subprocess, shutil, urllib.request, secrets, math, array, base64, sys
+import array, base64, io, json, math, shutil, subprocess, sys, tempfile
 from pathlib import Path
 from zipfile import ZipFile
 TEXT={'.txt': 'text/plain','.md':'text/markdown','.csv':'text/csv','.json':'application/json'}
@@ -155,55 +155,3 @@ def extract(name,data):
             except (subprocess.SubprocessError,OSError):
                 return 'OCR unavailable or failed.','pending'
         return metadata(path),'media_metadata'
-def transcribe(name,data,language,diarize=False):
-    key=os.getenv('OPENAI_API_KEY')
-    if not key:
-        raise ValueError('Configure OPENAI_API_KEY for transcription')
-    ext=Path(name).suffix.lower()
-    if ext not in AUDIO and ext not in VIDEO:
-        raise ValueError('Audio or video required')
-    with tempfile.TemporaryDirectory() as temp:
-        path=Path(temp)/('input'+ext)
-        path.write_bytes(data)
-        if ext in VIDEO:
-            if not shutil.which('ffmpeg'):
-                raise ValueError('Video audio conversion requires ffmpeg')
-            out=Path(temp)/'audio.mp3'
-            try:
-                run(['ffmpeg','-nostdin','-v','error','-protocol_whitelist','file,pipe','-i',str(path),'-vn','-t','900','-ac','1','-b:a','64k',str(out)],60)
-            except (subprocess.SubprocessError,OSError):
-                raise ValueError('Could not extract audio')
-            data=out.read_bytes()
-            name='audio.mp3'
-            ext='.mp3'
-        if len(data)>LIMIT:
-            raise ValueError('Audio exceeds limit')
-        boundary='TIA'+secrets.token_hex(12)
-        body=bytearray()
-        fields=[('model','gpt-4o-transcribe-diarize' if diarize else os.getenv('OPENAI_TRANSCRIPTION_MODEL','whisper-1')),('language',language)]
-        if diarize:
-            fields.extend([('response_format','diarized_json'),('chunking_strategy','auto')])
-        for k,v in fields:
-            body.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
-        body.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="audio{ext}"\r\nContent-Type: {TYPES[ext]}\r\n\r\n'.encode())
-        body.extend(data)
-        body.extend(f'\r\n--{boundary}--\r\n'.encode())
-        req=urllib.request.Request('https://api.openai.com/v1/audio/transcriptions',data=bytes(body),headers={'Authorization':'Bearer '+key,'Content-Type':'multipart/form-data; boundary='+boundary},method='POST')
-        with urllib.request.urlopen(req,timeout=90) as r:
-            result=json.load(r)
-        if not isinstance(result.get('text'),str):
-            raise ValueError('Invalid transcript')
-        if diarize:
-            segments=[]
-            for item in result.get('segments',[])[:1000]:
-                if not isinstance(item,dict):
-                    continue
-                try:
-                    t0,t1=float(item['start']),float(item['end'])
-                    if not (math.isfinite(t0) and math.isfinite(t1) and 0<=t0<=t1):
-                        continue
-                    segments.append({'speaker':str(item['speaker'])[:80],'start':t0,'end':t1,'text':str(item['text'])[:5000]})
-                except (KeyError,ValueError,TypeError):
-                    continue
-            return {'text':result['text'][:200000],'segments':segments}
-        return result['text'][:200000]

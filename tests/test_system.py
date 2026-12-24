@@ -7,7 +7,7 @@ _tmp=tempfile.TemporaryDirectory()
 os.environ.update(DATABASE_URL='sqlite:///'+str(Path(_tmp.name)/'integration.db'),ADMIN_USERNAME='owner',ADMIN_PASSWORD='owner-example-password',SESSION_SECRET='test-only-long-secret-01234567890123456789')
 os.environ.pop('OPENAI_API_KEY',None)
 from app.main import app
-from app import storage as S, brain, evaluation
+from app import storage as S, brain
 
 class Integration(unittest.TestCase):
  @classmethod
@@ -80,7 +80,7 @@ class Integration(unittest.TestCase):
     self.post(base+'/studio-events',{'id':'event-demo-00000002','kind':'draft','at_seconds':3,'text':'Draft text'},403)
     self.consent(cid,'external_ai')
     self.post(base+'/studio-events',{'id':'event-demo-00000002','kind':'draft','at_seconds':3,'text':'Draft text'})
-    self.post(base+'/studio-events',{'id':'event-demo-00000003','kind':'signal_sample','at_seconds':4,'measurements':{'dbfs':-25}})
+    self.post(base+'/studio-events',{'id':'event-demo-00000003','kind':'signal_sample','at_seconds':4,'measurements':{'dbfs':-25,'face_movement':3.1,'body_movement':2.0,'blinks_per_minute':18}})
     self.post(base+'/studio-events',{'id':'event-demo-00000004','kind':'signal_sample','at_seconds':4,'measurements':{'lie_probability':80}},422)
     self.post(base+'/draft-questions',{'text':'I do not remember','language':'en'})
     r=self.c.get(base+'/studio-report').json()
@@ -91,8 +91,18 @@ class Integration(unittest.TestCase):
     with S.db() as d:
         self.assertTrue(d.one('SELECT payload FROM studio_events WHERE id=?',(event['id'],))['payload'].startswith('enc:'))
     self.assertEqual(self.c.get('/cases/'+cid+'/interviews/not-found/studio-report').status_code,404)
-    with patch('app.vision.model_status',return_value={'face_landmarks':False,'pose_landmarks':False}):
-        self.assertEqual(self.c.post(base+'/visual-frame',files={'file':('frame.jpg',b'fixture')},headers=self.h).status_code,503)
+ def test_face_tracker_files(self):
+    import gzip, tempfile
+    from pathlib import Path
+    with tempfile.TemporaryDirectory() as folder, patch('app.main.FACE_FILES',Path(folder)):
+        path='/assets/face/0.4.1633559619/'
+        self.assertEqual(self.c.get(path+'face_mesh.js').status_code,404)
+        (Path(folder)/'face_mesh.js.gz').write_bytes(gzip.compress(b'let ready'))
+        r=self.c.get(path+'face_mesh.js')
+        self.assertEqual((r.status_code,r.text),(200,'let ready'))
+        self.assertIn('immutable',r.headers['cache-control'])
+        self.assertNotIn("'unsafe-eval'",r.headers['content-security-policy'])
+        self.assertEqual(self.c.get(path+'secret.js').status_code,404)
  def test_release_discovery(self):
     from app.mobile_updates import select_releases
     repo='example/hugo'
@@ -264,7 +274,7 @@ class Integration(unittest.TestCase):
     self.assertEqual(self.c.get(root+'/play').status_code,403)
     self.assertEqual(self.c.get(root+'/observations').status_code,403)
     self.assertEqual(self.c.post(root+'/vision',headers=self.h,json={}).status_code,403)
- def test_v31_provider_diarization_and_ai_questions(self):
+ def test_provider_transcription_and_ai_questions(self):
     import wave
     cid=self.new_case()
     self.consent(cid,'media')
@@ -279,14 +289,14 @@ class Integration(unittest.TestCase):
     r=self.c.post(f'/cases/{cid}/evidence?interview_id={iid}',files={'file':('test.wav',buf.getvalue())},headers=self.h)
     self.assertEqual(r.status_code,201,r.text)
     eid=r.json()['id']
-    with patch('app.media.transcribe',return_value={'text':'Synthetic response','segments':[{'speaker':'A','start':0,'end':.1,'text':'Synthetic response'}]}):
-        r=self.post(f'/cases/{cid}/evidence/{eid}/diarize',{'language':'en'})
-        self.assertEqual(r['segments'][0]['speaker'],'A')
+    with patch('app.speech.transcribe',return_value='Synthetic response') as sent:
+        self.assertEqual(self.post(f'/cases/{cid}/evidence/{eid}/transcribe',{'language':'en'})['transcript'],'Synthetic response')
+        self.assertEqual(sent.call_args.args[2],'audio/mpeg')
     with patch('app.brain.provider',return_value={'mode':'provider','suggestions':{'questions':[{'text':'What do you remember?','refs':[]}]}}):
         r=self.post(f'/cases/{cid}/interviews/{iid}/ai-questions',{'language':'en'})
         self.assertEqual(r['suggestions'][0]['question'],'What do you remember?')
     self.consent(cid,'external_ai',False)
-    self.assertEqual(self.c.post(f'/cases/{cid}/evidence/{eid}/diarize',json={'language':'en'},headers=self.h).status_code,403)
+    self.assertEqual(self.c.post(f'/cases/{cid}/evidence/{eid}/transcribe',json={'language':'en'},headers=self.h).status_code,403)
     self.assertEqual(self.c.post(f'/cases/{cid}/interviews/{iid}/ai-questions',json={'language':'en'},headers=self.h).status_code,403)
  def test_v32_live_transcription_relay(self):
     import asyncio
@@ -575,6 +585,50 @@ class Integration(unittest.TestCase):
         r=self.c.patch('/api/commercial/organizations/'+oid,json={'status':'active','plan':'Personal','expires_on':'2000-01-01'},headers=self.h)
         self.assertEqual(r.status_code,200,r.text)
         self.assertEqual(c.get('/cases').status_code,401)
+ def test_platform_manages_customers(self):
+    import datetime
+    name='cust'+S.uid()[:8]
+    pw='customer-test-password'
+    oid=self.post('/api/commercial/organizations',{'name':name,'kind':'company','contact':'0755000000','username':name,'password':pw},201)['id']
+    root='/api/commercial/organizations/'+oid
+    first=self.post(root+'/renew',{'months':1,'plan':'Business','amount_minor':150000,'reference':'TX-1'})['expires_on']
+    second=self.post(root+'/renew',{'months':12,'plan':'Enterprise'})['expires_on']
+    self.assertGreater(first,datetime.date.today().isoformat())
+    self.assertEqual(int(second[:4]),int(first[:4])+1)
+    self.post(root+'/renew',{'months':1,'plan':'Business','amount_minor':5,'reference':'TX-1'},409)
+    self.post(root+'/renew',{'months':1,'plan':'Business','amount_minor':5},422)
+    # Month ends clamp, and a lapsed subscription restarts from today.
+    with S.db() as d:
+        d.run('UPDATE organizations SET expires_on=? WHERE id=?',('2099-01-31',oid))
+    self.assertEqual(self.post(root+'/renew',{'months':1,'plan':'Business'})['expires_on'],'2099-02-28')
+    with S.db() as d:
+        d.run('UPDATE organizations SET expires_on=? WHERE id=?',('2020-01-01',oid))
+    self.assertEqual(self.post(root+'/renew',{'months':1,'plan':'Business'})['expires_on'],first)
+    self.assertTrue(any(x['currency']=='TZS' and x['this_month']>=150000 for x in self.c.get('/api/commercial/revenue').json()['totals']))
+    member=self.post(root+'/members',{'username':name+'.b','password':pw,'org_role':'investigator'},201)['id']
+    self.post(root+'/members',{'username':name+'.c','password':pw,'org_role':'branch_manager'},422)
+    detail=self.c.get(root).json()
+    owner=next(m['id'] for m in detail['members'] if m['org_role']=='org_admin')
+    self.assertEqual(detail['payments'][0]['reference'],'TX-1')
+    self.post(root+f'/members/{owner}/toggle',{},409)
+    patch_role=lambda i,role:self.c.patch(root+'/members/'+i,json={'org_role':role},headers=self.h).status_code
+    self.assertEqual(patch_role(owner,'viewer'),409)
+    self.assertEqual(patch_role(member,'org_admin'),200)
+    self.assertEqual(patch_role(owner,'viewer'),200)
+    with TestClient(app) as c:
+        self.assertEqual(c.post('/api/auth/login',json={'username':name+'.b','password':pw}).status_code,200)
+        h=self.accept(c)
+        for path in ('','/members'):
+            self.assertEqual(c.get(root+path).status_code,403)
+        self.assertEqual(c.get('/api/commercial/revenue').status_code,403)
+        self.assertEqual(c.post(root+'/renew',json={'months':36,'plan':'Enterprise'},headers=h).status_code,403)
+        cid=c.post('/cases',json={'title':'Private title'},headers=h).json()['id']
+        self.assertNotIn('Private title',self.c.get(root).text)
+        self.assertEqual(self.c.get('/cases/'+cid).status_code,404)
+        self.post(root+f'/members/{member}/reset',{'password':'another-long-password'})
+        self.assertEqual(c.get('/cases').status_code,401)
+        other=self.post('/api/commercial/organizations',{'name':name+'2','kind':'company','contact':'0755000000','username':name+'2','password':pw},201)['id']
+        self.post(f'/api/commercial/organizations/{other}/members/{member}/reset',{'password':'another-long-password'},404)
  def test_own_password_and_rate_limits(self):
     name='pw-'+S.uid()[:10]
     self.post('/api/admin/users',{'username':name,'password':'first-password-long','role':'analyst'},201)

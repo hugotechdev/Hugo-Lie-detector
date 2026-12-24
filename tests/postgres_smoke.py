@@ -15,6 +15,11 @@ with TestClient(app) as c:
     assert c.post(f'/cases/{cid}/claims',json={'text':'Fictional case','source':'test'},headers=h).status_code==201
     assert c.post(f'/cases/{cid}/analyse',json={},headers=h).status_code==200
     assert c.get('/api/commercial/organizations').status_code==200
+    oid=c.post('/api/commercial/organizations',json={'name':'CI customer','contact':'0755000000','username':'ci-customer','password':'ci-customer-password'},headers=h).json()['id']
+    assert c.post(f'/api/commercial/organizations/{oid}/renew',json={'months':1,'plan':'Business','amount_minor':1000,'reference':'CI-1'},headers=h).status_code==200
+    detail=c.get(f'/api/commercial/organizations/{oid}').json()
+    assert detail['usage']['stored_bytes']==0 and len(detail['members'])==1
+    assert c.get('/api/commercial/revenue').json()['totals'][0]['total']==1000
     assert c.get(f'/cases/{cid}/report').json()['claims'][0]['text']=='Fictional case'
     assert c.delete(f'/cases/{cid}',headers=h).status_code==204
 print('PostgreSQL smoke passed')
