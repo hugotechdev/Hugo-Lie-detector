@@ -1,5 +1,5 @@
 """SQLite local development and optional PostgreSQL deployment, with additive v1 migration."""
-import os, sqlite3, hashlib, secrets, contextlib, datetime, base64
+import json, os, sqlite3, hashlib, secrets, contextlib, datetime, base64
 from cryptography.fernet import Fernet
 
 URL=os.getenv('DATABASE_URL','sqlite:///./truth_ai.sqlite3')
@@ -28,7 +28,7 @@ def decrypt(x):
 def decrypt_bytes(x):
     return cipher().decrypt(x[4:].encode()) if x and x.startswith('enc:') else b''
 # Free-text fields holding what people said. Encrypted at rest; legacy plaintext rows stay readable.
-SEALED={'participants':('name',),'utterances':('text',),'claims':('text','source','speaker','reviewed_reason'),'turns':('question','answer'),'interviews':('objective','context'),'tia_evidence':('review_reason',),'demo_requests':('contact','purpose')}
+SEALED={'participants':('name',),'spoken':('text',),'claims':('text','source','speaker','reviewed_reason'),'turns':('question','answer'),'interviews':('objective','context'),'tia_evidence':('review_reason',),'demo_requests':('contact','purpose')}
 def unseal(table,rows):
     """Decrypt the protected columns that are present in the given row or rows."""
     for r in ([rows] if isinstance(rows,dict) else rows or []):
@@ -112,7 +112,9 @@ SCHEMA=[
 ]
 SCHEMA += [
 """CREATE TABLE IF NOT EXISTS participants(id TEXT PRIMARY KEY,interview_id TEXT NOT NULL REFERENCES interviews(id) ON DELETE CASCADE,name TEXT NOT NULL,role TEXT NOT NULL,voiceprint TEXT NOT NULL DEFAULT '',intro_evidence_id TEXT REFERENCES tia_evidence(id) ON DELETE SET NULL,created_at TEXT NOT NULL)""",
-"""CREATE TABLE IF NOT EXISTS utterances(id TEXT PRIMARY KEY,interview_id TEXT NOT NULL REFERENCES interviews(id) ON DELETE CASCADE,evidence_id TEXT NOT NULL REFERENCES tia_evidence(id) ON DELETE CASCADE,clip_at REAL NOT NULL,start_s REAL NOT NULL,end_s REAL NOT NULL,voice_key TEXT NOT NULL,participant_id TEXT REFERENCES participants(id) ON DELETE SET NULL,sure INTEGER NOT NULL DEFAULT 0,text TEXT NOT NULL DEFAULT '',text_state TEXT NOT NULL DEFAULT 'pending',edited INTEGER NOT NULL DEFAULT 0,claim_id TEXT,created_at TEXT NOT NULL)""",
+"""CREATE TABLE IF NOT EXISTS clips(id TEXT PRIMARY KEY,interview_id TEXT NOT NULL REFERENCES interviews(id) ON DELETE CASCADE,at_seconds REAL NOT NULL,role TEXT NOT NULL DEFAULT 'answer',state TEXT NOT NULL,note TEXT NOT NULL DEFAULT '',separated INTEGER NOT NULL DEFAULT 0,features TEXT NOT NULL DEFAULT '',evidence_id TEXT REFERENCES tia_evidence(id) ON DELETE SET NULL,created_at TEXT NOT NULL)""",
+"""CREATE TABLE IF NOT EXISTS spoken(id TEXT PRIMARY KEY,interview_id TEXT NOT NULL REFERENCES interviews(id) ON DELETE CASCADE,clip_id TEXT NOT NULL REFERENCES clips(id) ON DELETE CASCADE,start_s REAL NOT NULL,end_s REAL NOT NULL,voice_key TEXT NOT NULL,participant_id TEXT REFERENCES participants(id) ON DELETE SET NULL,sure INTEGER NOT NULL DEFAULT 0,voice TEXT NOT NULL DEFAULT '',text TEXT NOT NULL DEFAULT '',text_state TEXT NOT NULL DEFAULT 'pending',edited INTEGER NOT NULL DEFAULT 0,claim_id TEXT,created_at TEXT NOT NULL)""",
+"""CREATE TABLE IF NOT EXISTS device_recordings(id TEXT PRIMARY KEY,interview_id TEXT NOT NULL REFERENCES interviews(id) ON DELETE CASCADE,user_id TEXT REFERENCES users(id) ON DELETE SET NULL,name TEXT NOT NULL,mime TEXT NOT NULL,size BIGINT NOT NULL,seconds REAL NOT NULL,at_seconds REAL NOT NULL,sha256 TEXT NOT NULL,created_at TEXT NOT NULL)""",
 """CREATE TABLE IF NOT EXISTS demo_requests(id TEXT PRIMARY KEY,name TEXT NOT NULL,organization TEXT NOT NULL,kind TEXT NOT NULL,contact TEXT NOT NULL,purpose TEXT NOT NULL,terms_version TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'new',created_at TEXT NOT NULL)""",
 """CREATE TABLE IF NOT EXISTS terms_acceptances(user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,version TEXT NOT NULL,accepted_at TEXT NOT NULL,ip TEXT NOT NULL DEFAULT '',PRIMARY KEY(user_id,version))""",
 """CREATE TABLE IF NOT EXISTS organizations(id TEXT PRIMARY KEY,name TEXT NOT NULL,kind TEXT NOT NULL,contact TEXT NOT NULL DEFAULT '',plan TEXT NOT NULL,status TEXT NOT NULL,expires_on TEXT DEFAULT '',created_at TEXT NOT NULL)""",
@@ -120,7 +122,7 @@ SCHEMA += [
 """CREATE TABLE IF NOT EXISTS departments(id TEXT PRIMARY KEY,organization_id TEXT NOT NULL REFERENCES organizations(id),branch_id TEXT NOT NULL REFERENCES branches(id),name TEXT NOT NULL,created_at TEXT NOT NULL,UNIQUE(branch_id,name))""",
 """CREATE TABLE IF NOT EXISTS commercial_payments(id TEXT PRIMARY KEY,organization_id TEXT NOT NULL REFERENCES organizations(id),amount_minor BIGINT NOT NULL,currency TEXT NOT NULL,reference TEXT NOT NULL,paid_on TEXT NOT NULL,created_at TEXT NOT NULL,UNIQUE(organization_id,reference))""",
 ]
-ADD={'turns':{'origin':"TEXT NOT NULL DEFAULT ''"},'interview_media':{'analysed':'INTEGER NOT NULL DEFAULT 0'},'interviews':{'transcript_state':"TEXT NOT NULL DEFAULT 'none'",'transcript_note':"TEXT NOT NULL DEFAULT ''",'objective':"TEXT DEFAULT ''",'context':"TEXT DEFAULT ''",'mode':"TEXT DEFAULT 'audio'"},'cases':{'owner_id':'TEXT','description':"TEXT DEFAULT ''",'state':"TEXT DEFAULT 'open'"},
+ADD={'turns':{'origin':"TEXT NOT NULL DEFAULT ''"},'interview_media':{'analysed':'INTEGER NOT NULL DEFAULT 0'},'participants':{'introduced_at':"TEXT NOT NULL DEFAULT ''"},'interviews':{'transcript_state':"TEXT NOT NULL DEFAULT 'none'",'transcript_note':"TEXT NOT NULL DEFAULT ''",'objective':"TEXT DEFAULT ''",'context':"TEXT DEFAULT ''",'mode':"TEXT DEFAULT 'audio'"},'cases':{'owner_id':'TEXT','description':"TEXT DEFAULT ''",'state':"TEXT DEFAULT 'open'"},
 'claims':{'speaker':"TEXT DEFAULT ''",'event_date':"TEXT DEFAULT ''"},
 'tia_evidence':{'mime':"TEXT DEFAULT 'text/plain'",'raw':"TEXT DEFAULT ''",'status':"TEXT DEFAULT 'unverified'",'review_reason':"TEXT DEFAULT ''",'extraction':"TEXT DEFAULT 'text'"},
 'tia_audit':{'actor':'TEXT','detail':"TEXT DEFAULT ''"}}
@@ -133,6 +135,19 @@ def seal_existing(d):
             rows=d.all(f"SELECT id,{col} AS v FROM {table} WHERE {col} IS NOT NULL AND {col}<>'' AND {col} NOT LIKE ?",('enc:%',))
             for r in rows:
                 d.run(f'UPDATE {table} SET {col}=? WHERE id=?',(encrypt(r['v']),r['id']))
+def bring_conversations(d):
+    """Version 5.3.0 tied each spoken part to a recording on the server. Move those parts to the clips they belong to."""
+    if not d.cols('utterances'):
+        return
+    at={}
+    for e in d.all("SELECT payload,at_seconds FROM studio_events WHERE kind='clip'"):
+        at[json.loads(decrypt(e['payload'])).get('evidence_id')]=e['at_seconds']
+    for m in d.all('SELECT m.evidence_id,m.interview_id,e.created_at,(SELECT MIN(clip_at) FROM utterances u WHERE u.evidence_id=m.evidence_id) AS clip_at FROM interview_media m JOIN tia_evidence e ON e.id=m.evidence_id WHERE m.analysed=1'):
+        d.run("INSERT INTO clips(id,interview_id,at_seconds,state,separated,evidence_id,created_at) VALUES(?,?,?,'done',1,?,?)",(m['evidence_id'],m['interview_id'],m['clip_at'] if m['clip_at'] is not None else at.get(m['evidence_id'],0),m['evidence_id'],m['created_at']))
+    d.run('INSERT INTO spoken(id,interview_id,clip_id,start_s,end_s,voice_key,participant_id,sure,text,text_state,edited,claim_id,created_at) SELECT id,interview_id,evidence_id,start_s,end_s,voice_key,participant_id,sure,text,text_state,edited,claim_id,created_at FROM utterances')
+    d.run("UPDATE participants SET introduced_at=created_at WHERE intro_evidence_id IS NOT NULL AND introduced_at=''")
+    d.run("UPDATE interviews SET transcript_state='none',transcript_note='' WHERE transcript_state<>'confirmed'")
+    d.run('DROP TABLE utterances')
 def init():
     with db() as d:
         for sql in SCHEMA:
@@ -142,8 +157,9 @@ def init():
             for col,typ in cols.items():
                 if col not in existing:
                     d.run(f'ALTER TABLE {t} ADD COLUMN {col} {typ}')
-        for t,col in [('cases','organization_id'),('users','organization_id'),('cases','owner_id'),('claims','case_id'),('tia_evidence','case_id'),('tia_analyses','case_id'),('messages','chat_id'),('knowledge_chunks','source_id'),('consents','case_id'),('sessions','user_id'),('participants','interview_id'),('utterances','interview_id')]:
+        for t,col in [('cases','organization_id'),('users','organization_id'),('cases','owner_id'),('claims','case_id'),('tia_evidence','case_id'),('tia_analyses','case_id'),('messages','chat_id'),('knowledge_chunks','source_id'),('consents','case_id'),('sessions','user_id'),('participants','interview_id'),('clips','interview_id'),('spoken','interview_id'),('spoken','clip_id'),('device_recordings','interview_id')]:
             d.run(f'CREATE INDEX IF NOT EXISTS idx_{t}_{col} ON {t}({col})')
+        bring_conversations(d)
         seal_existing(d)
         username=setting('ADMIN_USERNAME').strip().lower()
         password=setting('ADMIN_PASSWORD')

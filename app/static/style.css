@@ -579,9 +579,6 @@ dialog::backdrop {
 .toast.error {
   background: #a82f42;
 }
-.media-actions {
-  flex-wrap: wrap;
-}
 @media (max-width: 1080px) {
   .two {
     grid-template-columns: 1fr;
@@ -1218,24 +1215,6 @@ textarea {
   border: 0;
   box-shadow: none;
 }
-.record-status {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  padding: 14px;
-  background: var(--surface2);
-}
-.record-status .focus-icon {
-  color: #d8e6ff;
-}
-.media-actions {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-.media-actions button {
-  min-height: 44px;
-  padding: 9px 7px;
-}
 .focus-review .module {
   padding: 10px;
   gap: 5px;
@@ -1311,9 +1290,6 @@ textarea {
   }
   .panel h2 {
     font-size: 17px;
-  }
-  .record-status {
-    padding: 10px;
   }
   .focus-fold > summary {
     padding: 13px;
@@ -1682,12 +1658,6 @@ textarea {
   border-bottom: 1px solid var(--line);
   padding-bottom: 14px;
 }
-.record-status {
-  border-radius: 10px;
-}
-.media-actions {
-  gap: 9px;
-}
 dialog {
   border-radius: 16px;
   padding: 20px;
@@ -2013,30 +1983,11 @@ dialog {
   height: 32px;
   font-size: 17px;
 }
-#view .media-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--control-gap);
-}
-#view .media-actions button {
-  min-height: var(--control-height);
-  width: fit-content;
-  max-width: 100%;
-  padding: 8px 12px;
-}
 #view .focus-review .module button {
   min-height: var(--control-height);
 }
 #view .focus-fold > summary {
   padding: 11px 13px;
-}
-#view .record-status {
-  padding: 10px 12px;
-}
-#view .record-status .focus-icon {
-  width: 36px;
-  height: 36px;
 }
 #view .home-actions {
   display: flex;
@@ -2269,9 +2220,6 @@ dialog {
     padding: 6px;
   }
   #view .focus-fold > summary {
-    min-height: 44px;
-  }
-  #view .media-actions button {
     min-height: 44px;
   }
   .sidebar .nav-item {
@@ -3396,6 +3344,32 @@ dialog {
   .studio-controls button:not([hidden]) {
     gap: 7px;
   }
+}
+
+/* Recordings kept on this device */
+.recording {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.recording-name {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+.recording-name strong {
+  overflow-wrap: anywhere;
+}
+.device-recordings:empty {
+  display: none;
+}
+.studio-recording .device-recordings {
+  display: none;
 }
 
 /* Participants and conversation */

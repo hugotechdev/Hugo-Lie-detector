@@ -257,9 +257,9 @@ class Integration(unittest.TestCase):
         f=Path(t)/'video.mp4'
         subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=c=blue:s=160x120:r=10','-t','2','-c:v','mpeg4',str(f)],check=True)
         data=f.read_bytes()
-    fail=self.c.post(f'/cases/{other}/evidence?interview_id={i}',files={'file':('video.mp4',data)},headers=self.h)
+    fail=self.c.post(f'/cases/{other}/interviews/{i}/sound/sound-000000000001',files={'file':('video.mp4',data)},headers=self.h)
     self.assertEqual(fail.status_code,404)
-    upload=self.c.post(f'/cases/{cid}/evidence?interview_id={i}&recording_role=baseline',files={'file':('video.mp4',data)},headers=self.h)
+    upload=self.c.post(f'/cases/{cid}/evidence',files={'file':('video.mp4',data)},headers=self.h)
     self.assertEqual(upload.status_code,201,upload.text)
     eid=upload.json()['id']
     root=f'/cases/{cid}/evidence/{eid}'
@@ -268,7 +268,6 @@ class Integration(unittest.TestCase):
     self.assertTrue(all(a['frame_change_percent']==0 for a in result['frames'][1:]))
     self.assertEqual(self.c.get(root+'/observations').json()[0]['kind'],'video')
     self.assertEqual(self.c.get(root+'/play').content,data)
-    self.assertEqual(self.c.get(f'/cases/{cid}/interviews/{i}').json()['recordings'][0]['recording_role'],'baseline')
     self.assertEqual(self.c.get(f'/cases/{cid}/timeline').json()['sources'][0]['id'],eid)
     self.consent(cid,'media',False)
     self.assertEqual(self.c.get(root+'/play').status_code,403)
@@ -286,7 +285,7 @@ class Integration(unittest.TestCase):
         w.setsampwidth(2)
         w.setframerate(8000)
         w.writeframes(bytes(1600))
-    r=self.c.post(f'/cases/{cid}/evidence?interview_id={iid}',files={'file':('test.wav',buf.getvalue())},headers=self.h)
+    r=self.c.post(f'/cases/{cid}/evidence',files={'file':('test.wav',buf.getvalue())},headers=self.h)
     self.assertEqual(r.status_code,201,r.text)
     eid=r.json()['id']
     with patch('app.speech.transcribe',return_value='Synthetic response') as sent:
@@ -681,9 +680,7 @@ class Integration(unittest.TestCase):
         w.setframerate(8000)
         w.writeframes(bytes(1600))
     data=buf.getvalue()
-    send=lambda:self.c.post(f'/cases/{cid}/evidence?interview_id={i}',files={'file':('a.wav',data)},headers=self.h).json()['id']
-    eid=send()
-    self.assertEqual(send(),eid)
+    eid=self.c.post(f'/cases/{cid}/evidence',files={'file':('a.wav',data)},headers=self.h).json()['id']
     play=lambda r:self.c.get(f'/cases/{cid}/evidence/{eid}/play',headers={'Range':r})
     self.assertEqual((play('bytes=0-1').status_code,play('bytes=0-1').content),(206,data[:2]))
     self.assertEqual(play('bytes=-5').content,data[-5:])

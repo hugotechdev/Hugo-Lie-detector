@@ -12,6 +12,10 @@ if test.exists():
     test.unlink()
 (dest/'test').mkdir(exist_ok=True)
 shutil.copy(src/'test'/'version_test.dart',dest/'test'/'version_test.dart')
+# The Android part that saves recordings among the phone's own files.
+for activity in (dest/'android').rglob('MainActivity.kt'):
+    package=next(x for x in activity.read_text().splitlines() if x.startswith('package '))
+    activity.write_text((src/'MainActivity.kt').read_text().replace('package PACKAGE',package,1))
 manifest=dest/'android'/'app'/'src'/'main'/'AndroidManifest.xml'
 if manifest.exists():
     ns='http://schemas.android.com/apk/res/android'

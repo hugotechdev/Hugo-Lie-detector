@@ -19,6 +19,30 @@ const introText = person =>
       );
 const roleLabel = role => (role === 'interviewee' ? L('Interviewee', 'Mhojiwa') : L('Interviewer', 'Mhojaji'));
 
+// The introduction stays on this device; the server keeps only the measurement, until the conversation is confirmed.
+async function keepIntro(path, person, file) {
+  const [, , cid, , interview] = path.split('/'),
+    id = crypto.randomUUID();
+  try {
+    for (const c of await clipStore.list(interview))
+      if (c.kind === 'intro' && c.participant === person.id) await clipStore.remove(c.id);
+    await clipStore.begin({
+      id,
+      kind: 'intro',
+      user: auth.id,
+      cid,
+      interview,
+      participant: person.id,
+      title: person.name,
+      name: file.name,
+      mime: file.type,
+      created: Date.now()
+    });
+    await clipStore.part(id, file);
+  } catch (_) {
+    // Without it, separating the voices again later needs a new introduction. Nothing else is lost.
+  }
+}
 function recordIntro(path, person, onSaved) {
   let mic = null,
     taking = null,
@@ -58,10 +82,13 @@ function recordIntro(path, person, onSaved) {
       release();
       if (closed) return;
       state.textContent = L('Checking the voice…', 'Inakagua sauti…');
-      const data = new FormData();
-      data.append('file', new File(parts, clipName(mime, false), { type: mime }));
+      const data = new FormData(),
+        file = new File(parts, clipName(mime, false), { type: mime });
+      data.append('file', file);
       try {
-        onSaved(await api(path + '/participants/' + person.id + '/voice', 'POST', data));
+        const people = await api(path + '/participants/' + person.id + '/voice', 'POST', data);
+        await keepIntro(path, person, file);
+        onSaved(people);
         closeModal();
         toast(L('Voice saved', 'Sauti imehifadhiwa'));
       } catch (e) {
@@ -90,8 +117,8 @@ function recordIntro(path, person, onSaved) {
       go,
       muted(
         L(
-          'The voice is compared on this system only, for this interview only. It is not sent to an AI company for speaker matching.',
-          'Sauti inalinganishwa ndani ya mfumo huu tu, kwa mahojiano haya tu. Haitumwi kwa kampuni ya AI kwa ajili ya kumtambua msemaji.'
+          'The voice is measured by this system only, for this interview only. The sound stays on this device.',
+          'Sauti inapimwa na mfumo huu tu, kwa mahojiano haya tu. Rekodi yake inabaki kwenye kifaa hiki.'
         )
       )
     )
@@ -190,22 +217,44 @@ function conversationPanel(cid, detail, onStatements) {
   const root = box('conversation');
   let data = null,
     timer = null,
-    player = null;
+    sending = false,
+    trouble = '';
   const alive = () => root.isConnected;
-  const busy = () => ['queued', 'working'].includes(data?.state);
+  const busy = () => sending || data?.state === 'working';
   const person = id => data.participants.find(x => x.id === id);
-  async function load() {
+  async function load(gaps = false) {
     clearTimeout(timer);
     data = await api(path + '/transcript');
     draw();
-    if (busy())
+    if (!sending && !readonly() && data.state !== 'confirmed') await send(gaps);
+    if (data.state === 'working')
       timer = setTimeout(() => {
         if (alive()) load().catch(e => toast(e.message, true));
       }, 2500);
   }
-  async function prepare(again = false) {
+  // Give the server the sound it has not had, or has lost. The recording itself stays here.
+  async function send(gaps) {
+    sending = true;
+    trouble = '';
+    try {
+      if (gaps && data.waiting_on_server) data = await api(path + '/transcript', 'POST', {});
+      if (await sendMissing(path, detail.id, data, gaps)) data = await api(path + '/transcript');
+    } catch (e) {
+      trouble = e.message;
+    }
+    sending = false;
+    draw();
+  }
+  async function again() {
+    const here = new Set((await clipStore.list(detail.id)).map(c => c.id));
+    if (data.clips.some(c => c.role === 'answer' && !c.stored && !here.has(c.id)))
+      throw Error(
+        L(
+          'Do this on the device that recorded the interview. The sound is there.',
+          'Fanya hivi kwenye kifaa kilichorekodi mahojiano. Sauti ipo huko.'
+        )
+      );
     if (
-      again &&
       !confirm(
         L(
           'Separate the speakers again? Corrections made here will be lost.',
@@ -214,37 +263,31 @@ function conversationPanel(cid, detail, onStatements) {
       )
     )
       return;
-    await api(path + '/transcript', 'POST', { again });
+    data = await api(path + '/transcript', 'POST', { again: true });
     await load();
   }
   function progress() {
-    const [stage, count] = (data.note || '').split(' ');
-    return data.state === 'queued'
-      ? L('Waiting to start…', 'Inasubiri kuanza…')
-      : stage === 'text'
-        ? L('Writing the words… ', 'Inaandika maneno… ') + count
-        : L('Working out who is speaking… ', 'Inatambua nani anaongea… ') + (count || '');
+    const own = data.clips.filter(c => c.role === 'answer');
+    return (
+      L('Preparing the words… ', 'Inaandaa maandishi… ') +
+      own.filter(c => c.state === 'done' || c.state === 'failed').length +
+      '/' +
+      own.length
+    );
   }
   function play(u, button) {
-    player?.stop();
-    const media = new Audio('/cases/' + cid + '/evidence/' + u.evidence_id + '/play');
     const label = button.textContent;
-    const stop = () => {
-      media.pause();
-      media.removeAttribute('src');
-      button.textContent = label;
-      if (player?.media === media) player = null;
-    };
-    player = { id: u.id, media, stop };
     button.textContent = L('Stop', 'Simamisha');
-    media.addEventListener('loadedmetadata', () => (media.currentTime = Math.max(0, u.start_s - 0.2)), { once: true });
-    media.addEventListener('timeupdate', () => {
-      if (media.currentTime >= u.end_s + 0.2 || !alive()) stop();
-    });
-    media.addEventListener('ended', stop);
-    media.play().catch(() => {
-      stop();
-      toast(L('Could not play this part.', 'Sehemu hii haikuchezeka.'), true);
+    return playSound(
+      cid,
+      u.clip_id,
+      u.stored,
+      u.start_s - 0.2,
+      u.end_s + 0.2,
+      () => (button.textContent = label)
+    ).catch(e => {
+      button.textContent = label;
+      throw e;
     });
   }
   const save = async (u, change) => {
@@ -304,8 +347,8 @@ function conversationPanel(cid, detail, onStatements) {
     const listen = btn(
       L('Listen', 'Sikiliza'),
       () => {
-        if (player?.id === u.id) return player.stop();
-        play(u, listen);
+        if (listen.textContent === L('Stop', 'Simamisha')) return playing?.stop();
+        return play(u, listen);
       },
       'text-button'
     );
@@ -331,19 +374,50 @@ function conversationPanel(cid, detail, onStatements) {
     const items = [h('h2', L('Conversation', 'Mazungumzo'))];
     const rows = data.utterances,
       write = !readonly();
-    if (!data.recordings) items.push(empty(L('Record the interview first.', 'Rekodi mahojiano kwanza.')));
+    const lost = data.clips.filter(c => c.state === 'needed'),
+      failed = data.clips.filter(c => c.state === 'failed');
+    if (!data.clips.length && !data.waiting_on_server && !sending && !trouble)
+      items.push(empty(L('Record the interview first.', 'Rekodi mahojiano kwanza.')));
     else if (busy())
       items.push(
         box('working', el('span', 'spinner'), p(progress())),
         muted(
           L(
-            'You may leave this page. The work continues on the server.',
-            'Unaweza kuondoka kwenye ukurasa huu. Kazi inaendelea kwenye server.'
+            'The sound is removed from the server as soon as its words are ready.',
+            'Sauti inafutwa kwenye server mara tu maandishi yake yakiwa tayari.'
           )
         )
       );
     else {
-      if (data.note) items.push(notice(oneLanguage(data.note)));
+      if (trouble) items.push(notice(trouble));
+      else if (lost.length)
+        items.push(
+          notice(
+            L(
+              'Some sound is on the device that recorded it. Open this interview there to finish.',
+              'Baadhi ya sauti ipo kwenye kifaa kilichorekodi. Fungua mahojiano haya kwenye kifaa hicho ili kumalizia.'
+            )
+          )
+        );
+      for (const note of new Set(failed.map(c => c.note))) items.push(notice(oneLanguage(note)));
+      if (data.text_ready && data.unwritten && !failed.length && !lost.length)
+        items.push(
+          notice(
+            L(
+              'Speakers are separated. Type the words, or allow external AI and press Continue.',
+              'Wasemaji wametenganishwa. Andika maneno mwenyewe, au ruhusu AI ya nje kisha ubonyeze Endelea.'
+            )
+          )
+        );
+      if (!data.text_ready && data.unwritten)
+        items.push(
+          notice(
+            L(
+              'Automatic writing is not set up. Type the words yourself.',
+              'Kuandika kwa AI hakujawekwa. Andika maneno mwenyewe.'
+            )
+          )
+        );
       if (!data.speakers_ready && !rows.length)
         items.push(
           notice(
@@ -383,10 +457,11 @@ function conversationPanel(cid, detail, onStatements) {
         items.push(
           box(
             'row',
-            data.state !== 'confirmed' && (data.new_recordings || data.unwritten || data.state === 'failed')
+            data.state !== 'confirmed' &&
+              (data.waiting_on_server || data.unwritten || failed.length || lost.length || trouble)
               ? btn(
                   rows.length ? L('Continue', 'Endelea') : L('Prepare conversation', 'Andaa mazungumzo'),
-                  () => prepare(),
+                  () => load(true),
                   rows.length ? 'outline' : 'primary'
                 )
               : null,
@@ -402,7 +477,7 @@ function conversationPanel(cid, detail, onStatements) {
                 )
               : null,
             rows.length && data.state !== 'confirmed'
-              ? btn(L('Separate again', 'Tenganisha upya'), () => prepare(true), 'text-button')
+              ? btn(L('Separate again', 'Tenganisha upya'), again, 'text-button')
               : null,
             data.state === 'confirmed'
               ? btn(
@@ -420,8 +495,7 @@ function conversationPanel(cid, detail, onStatements) {
     }
     root.replaceChildren(...items);
   }
-  root.refresh = load;
-  root.prepare = prepare;
+  root.refresh = () => load();
   root.append(muted(L('Loading…', 'Inapakia…')));
   load().catch(e => root.replaceChildren(notice(e.message)));
   return root;

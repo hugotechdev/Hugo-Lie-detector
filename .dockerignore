@@ -1,0 +1,9 @@
+.git
+.env
+*.sqlite3
+*.db
+__pycache__
+tests
+mobile
+mobile-generated
+.github

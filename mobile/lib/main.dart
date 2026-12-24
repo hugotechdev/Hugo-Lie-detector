@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart'; // ignore: deprecated_member_use
+import 'package:flutter/services.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -68,8 +69,11 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
           return NavigationDecision.navigate;
         },
       ))
-      ..addJavaScriptChannel('HugoApp', onMessageReceived: (message) => openDownload(message.message))
-      ..loadRequest(home!);
+      ..addJavaScriptChannel('HugoApp', onMessageReceived: (message) => openDownload(message.message));
+    if (Platform.isAndroid) {
+      controller!.addJavaScriptChannel('HugoFiles', onMessageReceived: (message) => saveFile(message.message));
+    }
+    controller!.loadRequest(home!);
     final platform = controller?.platform;
     if (platform is AndroidWebViewController) {
       platform.setOnShowFileSelector(selectDocuments);
@@ -83,6 +87,30 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     if (!await launchUrl(home!.resolve(path), mode: LaunchMode.externalApplication) && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not open the download.')));
     }
+  }
+  // A recording arrives in pieces and goes to the phone's Downloads. The page waits for each answer.
+  static const files = MethodChannel('hugo/files');
+  Future<void> saveFile(String raw) async {
+    var ok = false;
+    var text = '';
+    try {
+      final current = Uri.tryParse(await controller?.currentUrl() ?? '');
+      if (current == null || current.origin != home?.origin) return;
+      final request = jsonDecode(raw) as Map<String, dynamic>;
+      final op = request['op'] as String;
+      if (!['begin', 'write', 'end', 'abort'].contains(op)) return;
+      Object? arguments;
+      if (op == 'begin') arguments = {'name': request['name'] as String, 'mime': request['mime'] as String};
+      if (op == 'write') arguments = base64Decode(request['data'] as String);
+      text = await files.invokeMethod<String>(op, arguments) ?? '';
+      ok = true;
+    } on PlatformException catch (e) {
+      text = e.message ?? '';
+    } catch (_) {
+      text = '';
+    }
+    if (!mounted) return;
+    await controller?.runJavaScript('window.hugoFilesReply && window.hugoFilesReply($ok, ${jsonEncode(text)})');
   }
   Future<List<String>> selectDocuments(FileSelectorParams params) async {
     try {
@@ -99,7 +127,9 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       if (!mounted || after == null || after.origin != home?.origin || files.length > 10) return [];
       final chosen = <String>[];
       for (final file in files) {
-        if (await file.length() > 20 * 1024 * 1024) {
+        // Checking a recording happens on the phone, so its size does not matter. Uploads are limited.
+        final verifying = params.acceptTypes.any((type) => type.startsWith('video/'));
+        if (!verifying && await file.length() > 20 * 1024 * 1024) {
           if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Maximum file size is 20 MB.')));
           return [];
         }

@@ -31,7 +31,7 @@ const request=async(path,opts={})=>{
  return r;
 };
 const context=vm.createContext({window:{addEventListener(){},scrollTo(){}},document,Node,localStorage:{getItem(){return null},setItem(){}},navigator:{},matchMedia:()=>({matches:false}),fetch:request,FormData,Headers,URL,setTimeout:()=>{},clearTimeout:()=>{},confirm:()=>true,console});
-let source=['app','camera','conversation'].map(f=>fs.readFileSync('app/static/'+f+'.js','utf8')).join('\n').replace(/^'use strict';$/gm,'').replace(/start\(\)\.catch\(\s*\(\)\s*=>\s*showLogin\(\)\s*\);/,'');
+let source=['app','camera','device','conversation'].map(f=>fs.readFileSync('app/static/'+f+'.js','utf8')).join('\n').replace(/^'use strict';$/gm,'').replace(/start\(\)\.catch\(\s*\(\)\s*=>\s*showLogin\(\)\s*\);/,'');
 source+='\n globalThis.test={api,request:api,async accept(me){csrf=me.csrf;await api("/api/auth/terms","POST",{version:me.terms_version})},render,async init(username="hugotech",password="demo-local-test-password"){await api("/api/auth/login","POST",{username,password});auth=await api("/api/auth/me");csrf=auth.csrf;lang="en";await refreshCases();},async set(v,cid,chatId,interviewId,result,language="en"){lang=language;screen=v;selected=cid;activeChat=chatId;activeInterview=interviewId;activeResult=result;await refreshCases();await render();return $("view").textContent}, audit(){let buttons=0,submits=0;function walk(node){if(node.tagName==="button"){buttons++;if(node.type==="submit"){submits++;}}for(const c of node.children)walk(c)}walk($("view"));return {buttons,submits}}};';
 vm.runInContext(source,context);
 const t=context.test;

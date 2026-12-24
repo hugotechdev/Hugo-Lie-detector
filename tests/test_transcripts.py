@@ -96,10 +96,11 @@ class Conversation(unittest.TestCase):
     with patch('app.speakers.sample',return_value=vector):
         r=self.c.post(f'{self.base}/participants/{who}/voice',files={'file':('i.wav',sound(seed=int(vector.argmax())+5))},headers=self.h)
     self.assertEqual(r.status_code,200,r.text)
- def record(self,at,seed):
-    r=self.c.post(f'/cases/{self.cid}/evidence?interview_id={self.id}',files={'file':('c.wav',sound(12,seed))},headers=self.h)
-    self.assertEqual(r.status_code,201,r.text)
-    self.call('POST',self.base+'/studio-events',{'id':f'clip-event-{self.id[:12]}-{seed}','kind':'clip','at_seconds':at,'evidence_id':r.json()['id']})
+ def record(self,at,seed,status=202,data=None):
+    clip=f'sound-{self.id[:12]}-{seed}'
+    r=self.c.post(f'{self.base}/sound/{clip}?at_seconds={at}',files={'file':('c.wav',data or sound(12,seed))},headers=self.h)
+    self.assertEqual(r.status_code,status,r.text)
+    return clip
  def test_participant_limits(self):
     self.call('POST',self.base+'/participants',{'name':'Neema','role':'interviewee'},409)
     for n in ('Neema','Baraka'):
@@ -110,26 +111,29 @@ class Conversation(unittest.TestCase):
  def test_conversation_to_statements(self):
     self.introduce(self.juma,JUMA)
     self.introduce(self.asha,ASHA)
-    self.record(0,1)
-    self.record(60,2)
     said=iter(['Ulikuwa wapi?','Niliondoka ofisini saa kumi na moja jioni.','Ulifika saa ngapi?','Nilifika nyumbani saa kumi jioni.'])
-    voices=spans((0,1,JUMA),(1.5,4,ASHA))
     self.consent('external_ai')
-    with patch('app.speakers.pieces',voices),patch.dict(os.environ,{'OPENAI_API_KEY':'k'}),patch('app.transcripts.ThreadPoolExecutor',lambda n:__import__('concurrent.futures').futures.ThreadPoolExecutor(1)),patch('app.speech.transcribe',side_effect=lambda *a,**k:next(said)) as sent:
-        self.call('POST',self.base+'/transcript',{},202)
+    with patch('app.speakers.pieces',spans((0,1,JUMA),(1.5,4,ASHA))),patch.dict(os.environ,{'OPENAI_API_KEY':'k'}),patch('app.transcripts.ThreadPoolExecutor',lambda n:__import__('concurrent.futures').futures.ThreadPoolExecutor(1)),patch('app.speech.transcribe',side_effect=lambda *a,**k:next(said)) as sent:
+        self.record(0,1)
+        self.record(60,2)
         t=self.settle()
     self.assertEqual((t['state'],t['unwritten'],sent.call_count),('ready',0,4),t)
+    self.assertEqual([c['state'] for c in t['clips']],['done','done'])
     self.assertEqual([u['participant_id'] for u in t['utterances']],[self.juma,self.asha]*2)
     self.assertEqual([u['clip_at'] for u in t['utterances']],[0,0,60,60])
     self.assertEqual(sent.call_args.kwargs['terms'],['Juma','Asha'])
     t=self.call('POST',self.base+'/transcript/confirm')
     self.assertEqual(t['state'],'confirmed')
+    self.record(120,3,409)
     report=self.call('GET',f'/cases/{self.cid}/report')
     self.assertEqual([(c['speaker'],c['text'][:9]) for c in report['claims']],[('Asha','Niliondok'),('Asha','Nilifika ')])
     self.assertEqual(report['conflicts'][0]['type'],'timeline_candidate')
     self.assertEqual(self.call('GET',self.base)['turns'][0]['question'],'Ulikuwa wapi?')
+    # Neither the sound nor the voice measurements are left on the server.
     with S.db() as d:
+        self.assertEqual(d.one('SELECT COUNT(*) AS n FROM tia_evidence WHERE case_id=?',(self.cid,))['n'],0)
         self.assertEqual({r['voiceprint'] for r in d.all('SELECT voiceprint FROM participants WHERE interview_id=?',(self.id,))},{''})
+        self.assertEqual({r['voice'] for r in d.all('SELECT voice FROM spoken WHERE interview_id=?',(self.id,))},{''})
     # A confirmed conversation is fixed until reopened, and reopening protects reviewed statements.
     first=t['utterances'][1]['id']
     self.call('PATCH',f'{self.base}/transcript/{first}',{'text':'x'},409)
@@ -138,10 +142,10 @@ class Conversation(unittest.TestCase):
     self.call('POST',f"/cases/{self.cid}/claims/{report['claims'][0]['id']}/review",{'status':'unverified','reason':'Checked again'})
     self.assertEqual(self.call('POST',self.base+'/transcript/reopen')['state'],'ready')
     self.assertEqual(self.call('GET',f'/cases/{self.cid}/report')['claims'],[])
+    self.assertTrue(all(p['introduced'] and not p['measured'] for p in self.call('GET',self.base)['participants']))
  def test_no_external_consent_sends_nothing_and_corrections_apply_to_a_voice(self):
-    self.record(0,3)
     with patch('app.speakers.pieces',spans((0,2,JUMA),(2.5,5,ASHA),(6,8,JUMA))),patch.dict(os.environ,{'OPENAI_API_KEY':'k'}),patch('app.speech.transcribe') as sent:
-        self.call('POST',self.base+'/transcript',{},202)
+        self.record(0,3)
         t=self.settle()
     sent.assert_not_called()
     self.assertEqual([u['participant_id'] for u in t['utterances']],[None]*3)
@@ -150,26 +154,50 @@ class Conversation(unittest.TestCase):
     self.call('POST',self.base+'/transcript/confirm',status=422)
     t=self.call('PATCH',f"{self.base}/transcript/{a['id']}",{'participant_id':self.juma,'whole_voice':True})
     self.assertEqual([u['participant_id'] for u in t['utterances']],[self.juma,None,self.juma])
-    self.call('POST',self.base+'/transcript/confirm',status=422)
-    self.call('PATCH',f"{self.base}/transcript/{b['id']}",{'participant_id':self.asha,'text':'Naitwa Asha.'})
+    # Voices keep their names in the next piece, even when they speak in another order.
+    with patch('app.speakers.pieces',spans((0,2,ASHA),(2.5,5,JUMA))):
+        self.record(60,4)
+        t=self.settle()
+    self.assertEqual([u['voice_key'] for u in t['utterances']],['v:1','v:2','v:1','v:2','v:1'])
+    self.assertEqual([u['participant_id'] for u in t['utterances']][3:],[None,self.juma])
+    self.call('PATCH',f"{self.base}/transcript/{b['id']}",{'participant_id':self.asha,'whole_voice':True})
+    self.call('PATCH',f"{self.base}/transcript/{b['id']}",{'text':'Naitwa Asha.'})
     self.assertEqual(self.call('POST',self.base+'/transcript/confirm')['state'],'confirmed')
- def test_provider_outage_keeps_work_and_retry_fills_gaps(self):
+ def test_provider_outage_keeps_work_and_sending_again_fills_gaps(self):
     self.introduce(self.asha,ASHA)
-    self.record(0,4)
     self.consent('external_ai')
-    with patch.dict(os.environ,{'OPENAI_API_KEY':'k'}),patch('app.speakers.pieces',spans((0,2,ASHA),(5,7,ASHA))) as cut:
-        with patch('app.speech.transcribe',side_effect=speech.SpeechError('down')):
-            self.call('POST',self.base+'/transcript',{},202)
+    with patch.dict(os.environ,{'OPENAI_API_KEY':'k'}):
+        with patch('app.speakers.pieces',spans((0,2,ASHA),(5,7,ASHA))),patch('app.speech.transcribe',side_effect=speech.SpeechError('down')):
+            self.record(0,4)
             t=self.settle()
-        self.assertEqual((t['state'],t['unwritten']),('ready',2))
+        self.assertEqual((t['state'],t['clips'][0]['state'],t['unwritten']),('ready','failed',2))
         with patch('app.speakers.pieces') as cut,patch('app.speech.transcribe',return_value='Sawa'):
-            self.call('POST',self.base+'/transcript',{},202)
+            self.record(0,4)
             t=self.settle()
             cut.assert_not_called()
-    self.assertEqual([u['text'] for u in t['utterances']],['Sawa','Sawa'])
- def test_restart_recovery(self):
-    transcripts.set_state(self.id,'working','speakers 1/2')
+    self.assertEqual(([u['text'] for u in t['utterances']],t['clips'][0]['state']),(['Sawa','Sawa'],'done'))
+    t=self.call('POST',self.base+'/transcript',{'again':True})
+    self.assertEqual((t['utterances'],t['clips'][0]['state']),([],'needed'))
+ def test_restart_asks_the_device_again(self):
+    with patch('app.transcripts.enqueue'):
+        clip=self.record(0,5)
+    self.assertEqual(self.call('GET',self.base+'/transcript')['state'],'working')
     transcripts.recover()
-    self.assertEqual(self.call('GET',self.base+'/transcript')['state'],'failed')
+    t=self.call('GET',self.base+'/transcript')
+    self.assertEqual((t['state'],t['clips'][0]['id'],t['clips'][0]['state']),('ready',clip,'needed'))
+ def test_unreadable_sound(self):
+    self.record(0,6,data=b'not a recording')
+    t=self.settle()
+    self.assertEqual(t['clips'][0]['state'],'failed')
+ def test_interview_files_are_refused_and_fingerprints_are_fixed(self):
+    r=self.c.post(f'/cases/{self.cid}/evidence?interview_id={self.id}',files={'file':('c.wav',sound())},headers=self.h)
+    self.assertEqual(r.status_code,409)
+    item={'name':'Mahojiano.webm','mime':'video/webm','size':1000,'seconds':12.5,'sha256':'a'*64}
+    path=self.base+'/device-recordings/recording-00000001'+self.id[:8]
+    self.assertEqual(self.call('PUT',path,item)[0]['recorded_by'],'owner')
+    self.call('PUT',path,item)
+    self.call('PUT',path,{**item,'sha256':'b'*64},409)
+    self.assertEqual(self.call('GET',self.base+'/studio-report')['device_recordings'][0]['sha256'],'a'*64)
+    self.assertEqual(self.c.get(self.base+'/studio-report.docx').status_code,200)
 if __name__=='__main__':
     unittest.main()

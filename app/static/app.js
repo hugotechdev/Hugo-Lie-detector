@@ -15,10 +15,9 @@ let auth = null,
   preferredFocus = 'all',
   renderVersion = 0,
   recorder = null,
-  stream = null,
-  recorded = null;
+  stream = null;
 const L = (en, sw) => (lang === 'sw' ? sw : en);
-const WEB_VERSION = '5.3.0';
+const WEB_VERSION = '5.4.0';
 let webUpdateVersion = null,
   versionCheckRunning = false;
 function newerWebVersion(next, current) {
@@ -59,7 +58,7 @@ async function checkWebUpdate() {
   }
 }
 function applyWebUpdate() {
-  if (stream || liveSession || recorded || studioActive?.hasUnsaved()) {
+  if (stream || liveSession || studioActive?.hasUnsaved()) {
     toast(L('Save or finish your recording first.', 'Maliza au hifadhi rekodi kwanza.'), true);
     return;
   }
@@ -149,6 +148,8 @@ async function api(path, method = 'GET', body = undefined) {
     headers,
     body,
     credentials: 'same-origin'
+  }).catch(() => {
+    throw Error(L('No connection. Check the network and try again.', 'Hakuna mtandao. Kagua kisha ujaribu tena.'));
   });
   if (r.status === 401 && path != '/api/auth/login') {
     showLogin();
@@ -498,7 +499,7 @@ function navigation() {
 }
 function go(v, resetCase = false) {
   if (
-    (stream || liveSession || recorded || studioActive?.hasUnsaved()) &&
+    (stream || liveSession || studioActive?.hasUnsaved()) &&
     !confirm(
       L(
         'Leave this session? Live text may be lost. Unsent recordings stay on this device.',
@@ -1260,193 +1261,10 @@ function interviewConsent(cid, c) {
     fold(L('Manage existing decisions', 'Simamia maamuzi yaliyopo'), consentCard(cid, c))
   );
 }
-// Recordings are written to this device every second and removed once the server confirms them,
-// so a phone call, a closed app or a lost connection does not lose an answer.
-const clipStore = (() => {
-  let opened = null;
-  function open() {
-    if (!window.indexedDB) return Promise.reject(Error('No device storage'));
-    opened =
-      opened ||
-      new Promise((resolve, reject) => {
-        const q = window.indexedDB.open('hii-recordings', 1);
-        q.onupgradeneeded = () => {
-          q.result.createObjectStore('clips', {
-            keyPath: 'id'
-          });
-          q.result
-            .createObjectStore('parts', {
-              autoIncrement: true
-            })
-            .createIndex('clip', 'clip');
-        };
-        q.onsuccess = () => resolve(q.result);
-        q.onerror = () => {
-          opened = null;
-          reject(q.error);
-        };
-      });
-    return opened;
-  }
-  async function run(mode, work) {
-    const db = await open();
-    return new Promise((resolve, reject) => {
-      const t = db.transaction(['clips', 'parts'], mode),
-        out = work(t.objectStore('clips'), t.objectStore('parts'));
-      t.oncomplete = () => resolve(out?.result);
-      t.onerror = t.onabort = () => reject(t.error);
-    });
-  }
-  return {
-    begin: clip => run('readwrite', clips => clips.put(clip)),
-    part: (id, blob) =>
-      run('readwrite', (_, parts) =>
-        parts.add({
-          clip: id,
-          blob
-        })
-      ),
-    remove: id =>
-      run('readwrite', (clips, parts) => {
-        clips.delete(id);
-        parts.index('clip').openKeyCursor(IDBKeyRange.only(id)).onsuccess = e => {
-          const cursor = e.target.result;
-          if (!cursor) return;
-          parts.delete(cursor.primaryKey);
-          cursor.continue();
-        };
-      }),
-    async list(user) {
-      if (!window.indexedDB) return [];
-      const clips = (await run('readonly', c => c.getAll())).filter(c => c.user === user);
-      const out = [];
-      for (const c of clips) {
-        const parts = await run('readonly', (_, q) => q.index('clip').getAll(IDBKeyRange.only(c.id)));
-        if (parts.length)
-          out.push({
-            ...c,
-            file: new File(
-              parts.map(x => x.blob),
-              c.name,
-              {
-                type: c.mime
-              }
-            )
-          });
-        else if (!activeClips.has(c.id)) this.remove(c.id).catch(() => {});
-      }
-      return out;
-    }
-  };
-})();
-const activeClips = new Set();
-function clipName(mime, video) {
-  return (
-    'interview-' +
-    Date.now() +
-    '.' +
-    (mime.includes('mp4') ? (video ? 'mp4' : 'm4a') : mime.includes('ogg') ? 'ogg' : 'webm')
-  );
-}
-async function sendStoredClip(c) {
-  const f = new FormData();
-  f.append('file', c.file);
-  const e = await api(
-    '/cases/' +
-      c.cid +
-      '/evidence' +
-      (c.interview
-        ? '?interview_id=' + encodeURIComponent(c.interview) + '&recording_role=' + encodeURIComponent(c.role)
-        : ''),
-    'POST',
-    f
-  );
-  if (c.interview)
-    await api('/cases/' + c.cid + '/interviews/' + c.interview + '/studio-events', 'POST', {
-      id: c.id,
-      kind: 'clip',
-      at_seconds: c.at,
-      evidence_id: e.id
-    });
-  await clipStore.remove(c.id);
-}
-async function recoveryPanel() {
-  const waiting = (await clipStore.list(auth.id).catch(() => [])).filter(c => !activeClips.has(c.id));
-  if (!waiting.length) return null;
-  return panel(
-    L('Recordings not yet sent', 'Rekodi ambazo hazijatumwa'),
-    muted(
-      L(
-        'These are stored only on this device. Send them to the case.',
-        'Hizi zipo kwenye kifaa hiki tu. Zitume kwenye kesi.'
-      )
-    ),
-    btn(
-      L('Send all', 'Tuma zote'),
-      async () => {
-        for (const c of waiting) await sendStoredClip(c);
-        toast(L('Recordings saved', 'Rekodi zimehifadhiwa'));
-        render();
-      },
-      'primary'
-    ),
-    box(
-      'stack',
-      waiting.map(c =>
-        listItem(
-          c.title,
-          new Date(c.created).toLocaleString() + ' · ' + Math.max(1, Math.round(c.file.size / 1024)) + ' KB',
-          '',
-          [
-            btn(L('Send', 'Tuma'), async () => {
-              await sendStoredClip(c);
-              toast(L('Recording saved', 'Rekodi imehifadhiwa'));
-              render();
-            }),
-            btn(
-              L('Delete', 'Futa'),
-              async () => {
-                if (
-                  !confirm(
-                    L(
-                      'Delete this recording from the device? It cannot be recovered.',
-                      'Futa rekodi hii kwenye kifaa? Haitaweza kurudishwa.'
-                    )
-                  )
-                )
-                  return;
-                await clipStore.remove(c.id);
-                render();
-              },
-              'danger'
-            )
-          ],
-          'interviews'
-        )
-      )
-    )
-  );
-}
-let recordingEpoch = 0,
-  audioMeterContext = null,
-  meterTimer = null,
-  recordingTimer = null;
-function stopMeter() {
-  if (meterTimer !== null) clearInterval(meterTimer);
-  meterTimer = null;
-  if (recordingTimer !== null) clearTimeout(recordingTimer);
-  recordingTimer = null;
-  if (audioMeterContext) {
-    audioMeterContext.close().catch(() => {});
-    audioMeterContext = null;
-  }
-}
 let liveSession = null;
 function stopRecording() {
   if (studioActive) studioActive.abort();
   if (liveSession) liveSession.abort();
-  recordingEpoch++;
-  stopMeter();
   if (recorder && recorder.state !== 'inactive') {
     recorder.ondataavailable = null;
     recorder.onstop = null;
@@ -1455,177 +1273,7 @@ function stopRecording() {
   if (stream) stream.getTracks().forEach(x => x.stop());
   recorder = null;
   stream = null;
-  recorded = null;
   activeClips.clear();
-}
-function recorderPanel(cid, c) {
-  if (!c.media || readonly()) return null;
-  const info = muted(
-    L(
-      'Use the phone microphone or an external microphone selected by your device. Maximum 90 seconds per clip.',
-      'Tumia maikrofoni ya simu au ya nje iliyochaguliwa na kifaa. Hadi sekunde 90 kwa kipande.'
-    )
-  );
-  const preview = el('video', 'interview-preview');
-  preview.autoplay = true;
-  preview.muted = true;
-  preview.playsInline = true;
-  preview.hidden = true;
-  const live = muted(L('Audio level: waiting', 'Kiwango cha sauti: inasubiri'));
-  const startBtn = btn(L('Start audio', 'Anza sauti'), () => begin(false), 'primary');
-  const videoBtn = btn(L('Start video', 'Anza video'), () => begin(true), 'outline');
-  const stopBtn = btn(L('Stop', 'Simamisha'), () => {
-    if (recorder && recorder.state === 'recording') recorder.stop();
-  });
-  stopBtn.disabled = true;
-  let storedId = null;
-  async function saveClip() {
-    if (!recorded) return;
-    const data = new FormData();
-    data.append('file', recorded);
-    await api('/cases/' + cid + '/evidence', 'POST', data);
-    recorded = null;
-    if (storedId) {
-      clipStore.remove(storedId).catch(() => {});
-      activeClips.delete(storedId);
-    }
-    toast(L('Recording saved', 'Rekodi imehifadhiwa'));
-    await render();
-  }
-  const uploadBtn = btn(L('Save recording', 'Hifadhi rekodi'), () => saveClip(), 'primary');
-  uploadBtn.disabled = true;
-  async function begin(video) {
-    if (recorder && recorder.state === 'recording') throw Error(L('Already recording', 'Rekodi inaendelea'));
-    if (!navigator.mediaDevices || !window.MediaRecorder)
-      throw Error(L('Recording unavailable. Use file upload instead.', 'Rekodi haipatikani. Pakia faili badala yake.'));
-    if (!confirm(L('Confirm permission from everyone being recorded.', 'Thibitisha ridhaa ya kila anayerekodiwa.')))
-      return;
-    const epoch = ++recordingEpoch,
-      viewVersion = renderVersion;
-    const incoming = await navigator.mediaDevices.getUserMedia({
-      audio: true,
-      video: video
-        ? {
-            width: {
-              ideal: 640
-            },
-            height: {
-              ideal: 480
-            }
-          }
-        : false
-    });
-    if (epoch !== recordingEpoch || viewVersion !== renderVersion || selected !== cid) {
-      incoming.getTracks().forEach(t => t.stop());
-      return;
-    }
-    stream = incoming;
-    recorded = null;
-    try {
-      recorder = new MediaRecorder(stream, {
-        videoBitsPerSecond: 700000,
-        audioBitsPerSecond: 64000
-      });
-      const parts = [];
-      const mime = recorder.mimeType || 'audio/webm';
-      let bytes = 0;
-      if (storedId) {
-        // Starting again replaces the previous unsaved take.
-        clipStore.remove(storedId).catch(() => {});
-        activeClips.delete(storedId);
-      }
-      const id = (storedId = crypto.randomUUID());
-      activeClips.add(id);
-      clipStore
-        .begin({
-          id,
-          user: auth.id,
-          cid,
-          interview: null,
-          title: cases.find(x => x.id === cid)?.title || L('Recording', 'Rekodi'),
-          role: 'answer',
-          at: 0,
-          name: clipName(mime, video),
-          mime,
-          created: Date.now()
-        })
-        .catch(() => {});
-      recorder.ondataavailable = e => {
-        if (e.data.size) {
-          parts.push(e.data);
-          clipStore.part(id, e.data).catch(() => {});
-          bytes += e.data.size;
-        }
-        if (bytes > 17 * 1024 * 1024 && recorder?.state === 'recording') recorder.stop();
-      };
-      recorder.onstop = () => {
-        const ext = mime.includes('mp4') ? (video ? 'mp4' : 'm4a') : mime.includes('ogg') ? 'ogg' : 'webm';
-        recorded = new File(parts, 'recording-' + Date.now() + '.' + ext, {
-          type: mime
-        });
-        stream?.getTracks().forEach(x => x.stop());
-        stream = null;
-        stopMeter();
-        preview.srcObject = null;
-        preview.hidden = true;
-        live.textContent = L('Audio level: stopped', 'Kiwango cha sauti: kimesimama');
-        info.textContent =
-          recorded.size <= 20 * 1024 * 1024
-            ? L('Recording ready to save.', 'Rekodi iko tayari kuhifadhiwa.')
-            : L('Recording exceeds 20 MB; record a shorter clip.', 'Rekodi imezidi MB 20; rekodi kipande kifupi.');
-        startBtn.disabled = false;
-        videoBtn.disabled = false;
-        stopBtn.disabled = true;
-        uploadBtn.disabled = recorded.size > 20 * 1024 * 1024;
-      };
-      recorder.start(1000);
-      recordingTimer = setTimeout(() => {
-        if (recorder?.state === 'recording') recorder.stop();
-      }, 90000);
-      if (video) {
-        preview.srcObject = stream;
-        preview.hidden = false;
-        preview.play().catch(() => {});
-      }
-      try {
-        const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        if (AudioCtx) {
-          audioMeterContext = new AudioCtx();
-          const analyser = audioMeterContext.createAnalyser();
-          analyser.fftSize = 1024;
-          audioMeterContext.createMediaStreamSource(stream).connect(analyser);
-          const data = new Float32Array(analyser.fftSize);
-          meterTimer = setInterval(() => {
-            analyser.getFloatTimeDomainData(data);
-            const rms = Math.sqrt(data.reduce((sum, v) => sum + v * v, 0) / data.length);
-            live.textContent =
-              L('Live input level: ', 'Kiwango cha sauti sasa: ') +
-              Math.round(20 * Math.log10(Math.max(rms, 0.000001))) +
-              ' dBFS';
-          }, 350);
-        }
-      } catch (_) {
-        live.textContent = L(
-          'Live level unavailable; recording continues.',
-          'Kipimo cha moja kwa moja hakipatikani; rekodi inaendelea.'
-        );
-      }
-      info.textContent = L('● Recording in progress', '● Inarekodi');
-      startBtn.disabled = true;
-      videoBtn.disabled = true;
-      stopBtn.disabled = false;
-      uploadBtn.disabled = true;
-    } catch (e) {
-      stopRecording();
-      throw e;
-    }
-  }
-  return panel(
-    L('Record interview', 'Rekodi mahojiano'),
-    box('record-status', glyph('audio'), box('stack-tight', info, live)),
-    box('media-actions', startBtn, videoBtn, stopBtn, uploadBtn),
-    preview
-  );
 }
 async function evidenceView() {
   const hdr = heading(
@@ -1779,7 +1427,6 @@ async function evidenceView() {
         )
       )
     ),
-    recorderPanel(cid, c),
     panel(
       L('Evidence library', 'Maktaba ya ushahidi'),
       list.length ? box('stack', list) : empty(L('No files yet.', 'Hakuna faili bado.'))
@@ -2066,7 +1713,7 @@ function liveTranscriptionPanel(cid, i, c, answerForm, studio = null) {
       }
       session.context = new AudioContext();
       await session.context.resume();
-      await session.context.audioWorklet.addModule('/assets/live-pcm.js?v=5.3.0');
+      await session.context.audioWorklet.addModule('/assets/live-pcm.js?v=5.4.0');
       if (session.closed) return;
       const url = new URL(
         '/cases/' + encodeURIComponent(cid) + '/interviews/' + encodeURIComponent(i) + '/live-transcription',
@@ -2194,8 +1841,7 @@ window.addEventListener('beforeunload', e => {
 });
 function studioReportPanel(r, cid) {
   const m = r.counts,
-    lookup = new Map(r.claims.map(x => [x.id, x])),
-    clips = new Map(r.recordings.map(x => [x.id, x]));
+    lookup = new Map(r.claims.map(x => [x.id, x]));
   const signalEvents = r.events.filter(x => x.kind === 'signal_sample');
   const measured = [
     ['dbfs', 'dBFS'],
@@ -2211,27 +1857,24 @@ function studioReportPanel(r, cid) {
     ['pose_displacement', L('Posture', 'Mkao')]
   ].filter(([key]) => signalEvents.some(e => key in e.measurements));
   const timeLabel = s => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
-  const playback = (e, offset = 0) => {
-    const player = el(e.mime.startsWith('video/') ? 'video' : 'audio', 'interview-preview');
-    player.controls = true;
-    player.src = '/cases/' + cid + '/evidence/' + e.id + '/play';
-    player.addEventListener('loadedmetadata', () => {
-      player.currentTime = Math.min(offset, player.duration || offset);
-    });
-    modal(e.filename, player);
-  };
-  const clipEvents = r.events.filter(x => x.kind === 'clip').sort((a, b) => a.at_seconds - b.at_seconds);
   const eventRow = e => {
-    const clip = [...clipEvents].reverse().find(x => x.at_seconds <= e.at_seconds && clips.has(x.evidence_id));
+    const clip = [...r.clips].reverse().find(x => x.at_seconds <= e.at_seconds);
+    const from = clip ? e.at_seconds - clip.at_seconds : 0;
+    const label = L('Play moment', 'Cheza sehemu');
+    const listen = btn(label, async () => {
+      if (listen.textContent !== label) return playing?.stop();
+      await playSound(cid, clip.id, !!clip.evidence_id, from, from + 20, () => (listen.textContent = label));
+      listen.textContent = L('Stop', 'Simamisha');
+    });
     return box(
       'studio-event',
-      muted(timeLabel(e.at_seconds) + ' · ' + e.kind),
-      p(e.text || JSON.stringify(e.measurements)),
-      clip && e.kind !== 'signal_sample'
-        ? btn(L('Play moment', 'Cheza sehemu'), () =>
-            playback(clips.get(clip.evidence_id), e.at_seconds - clip.at_seconds)
-          )
-        : null
+      muted(
+        timeLabel(e.at_seconds) +
+          ' · ' +
+          (e.kind === 'mark' ? L('Marked', 'Alama') : L('Draft words', 'Maneno ya rasimu'))
+      ),
+      p(e.text),
+      clip ? listen : null
     );
   };
   const result = box(
@@ -2283,12 +1926,16 @@ function studioReportPanel(r, cid) {
       L('Recordings', 'Rekodi'),
       box(
         'stack',
-        r.recordings.map(e =>
-          listItem(e.filename, e.recording_role, '', [
-            btn(L('Play', 'Cheza'), () => playback(e)),
-            ...recordingActions(cid, e).slice(1)
-          ])
-        )
+        r.device_recordings.map(x =>
+          box(
+            'module',
+            p(x.name),
+            muted(timeLabel(x.seconds) + ' · ' + sizeText(x.size) + ' · ' + (x.recorded_by || '—')),
+            muted('SHA-256: ' + x.sha256)
+          )
+        ),
+        r.recordings.map(e => listItem(e.filename, e.recording_role, '', recordingActions(cid, e))),
+        r.device_recordings.length || r.recordings.length ? null : muted(L('No recordings.', 'Hakuna rekodi.'))
       )
     ),
     fold(
@@ -2373,7 +2020,7 @@ function studioReportPanel(r, cid) {
   );
   return result;
 }
-function focusedStudio(cid, detail, c, cap, answerForm, drawClips, initial, onRecorded) {
+function focusedStudio(cid, detail, c, cap, answerForm, initial, onRecorded) {
   const base = '/cases/' + cid + '/interviews/' + detail.id,
     videoMode = detail.mode === 'video';
   const root = box('studio-v5 ' + (videoMode ? 'with-camera' : 'sound-only')),
@@ -2560,7 +2207,8 @@ function focusedStudio(cid, detail, c, cap, answerForm, drawClips, initial, onRe
     questionAt = 0,
     loud = [],
     queue = Promise.resolve(),
-    failed = [],
+    unsent = 0,
+    full = null,
     eventPending = [],
     lastSample = -10,
     activeRec = null,
@@ -2605,14 +2253,13 @@ function focusedStudio(cid, detail, c, cap, answerForm, drawClips, initial, onRe
     return Math.round(rate / 4 / (peak > 0 ? peak : lagBest));
   };
   const alive = () => root.isConnected && screen === 'interviews' && selected === cid && activeInterview === detail.id;
-  function writeEvent(kind, text = '', measurements = {}, evidence_id = '', at = elapsed()) {
+  function writeEvent(kind, text = '', measurements = {}, at = elapsed()) {
     const data = {
       id: crypto.randomUUID(),
       kind,
       at_seconds: Math.max(0, Math.round(at * 10) / 10),
       text,
-      measurements,
-      evidence_id
+      measurements
     };
     eventPending.push(data);
     return api(base + '/studio-events', 'POST', data)
@@ -2793,97 +2440,106 @@ function focusedStudio(cid, detail, c, cap, answerForm, drawClips, initial, onRe
     );
     return r;
   }
-  function enqueueClip(file, at, id) {
-    queue = queue.then(async () => {
-      saveState.textContent = L('Saving recording…', 'Inahifadhi rekodi…');
-      try {
-        const f = new FormData();
-        f.append('file', file);
-        const e = await api(
-          '/cases/' + cid + '/evidence?interview_id=' + detail.id + '&recording_role=' + encodeURIComponent(clipRole),
-          'POST',
-          f
-        );
-        await writeEvent('clip', '', {}, e.id, at);
-        activeClips.delete(id);
-        clipStore.remove(id).catch(() => {});
-        saveState.textContent = L('Recording saved', 'Rekodi imehifadhiwa');
-      } catch (e) {
-        failed.push({
-          file,
-          at,
-          id
+  const base10 = x => Math.max(0, Math.round(x * 10) / 10);
+  const describe = (id, kind, mime, at) => ({
+    id,
+    kind,
+    user: auth.id,
+    cid,
+    interview: detail.id,
+    title: detail.title,
+    role: clipRole,
+    at: base10(at),
+    mime,
+    created: Date.now()
+  });
+  // The whole recording, video or sound, stays on this device as one file.
+  function openRecording() {
+    const r = new MediaRecorder(stream, { videoBitsPerSecond: 700000, audioBitsPerSecond: 64000 }),
+      mime = r.mimeType || (videoMode ? 'video/webm' : 'audio/webm'),
+      id = crypto.randomUUID();
+    let writes = clipStore.begin({
+      ...describe(id, 'full', mime, elapsed()),
+      name: recordingName(detail.title, mime, videoMode)
+    });
+    activeClips.add(id);
+    r.ondataavailable = e => {
+      if (!e.data.size) return;
+      writes = writes
+        .then(() => clipStore.part(id, e.data))
+        .catch(() => {
+          quality.dataset.level = 'bad';
+          quality.textContent = L(
+            'This device cannot store more. End the recording now.',
+            'Nafasi kwenye kifaa imejaa. Maliza rekodi sasa.'
+          );
+          full.broken = true;
         });
-        retry.hidden = false;
-        saveState.textContent = L('Recording not saved — retry required', 'Rekodi haijahifadhiwa — jaribu tena');
+    };
+    const stopped = new Promise(done => (r.onstop = done));
+    full = {
+      id,
+      recorder: r,
+      broken: false,
+      async close(seconds) {
+        if (r.state !== 'inactive') r.stop();
+        await stopped;
+        await writes;
+        activeClips.delete(id);
+        return closeRecording(id, seconds);
+      }
+    };
+    r.start(1000);
+  }
+  function sendClip(id) {
+    queue = queue.then(async () => {
+      try {
+        const c = (await clipStore.list(detail.id)).find(x => x.id === id);
+        if (c) await sendSound(c);
+        saveState.textContent = '';
+      } catch (e) {
+        unsent++;
+        saveState.textContent = L(
+          'The sound is waiting for the network. The recording is safe on this device.',
+          'Sauti inasubiri mtandao. Rekodi ipo salama kwenye kifaa hiki.'
+        );
       }
     });
-    return queue;
   }
+  // The same interview as sound only, in pieces of a minute, for working out the words.
   function openClip() {
     if (!running || !stream) return;
-    const r = new MediaRecorder(stream, {
-        videoBitsPerSecond: 700000,
-        audioBitsPerSecond: 64000
-      }),
-      parts = [];
+    const r = new MediaRecorder(new MediaStream(stream.getAudioTracks()), { audioBitsPerSecond: 64000 }),
+      mime = r.mimeType || 'audio/webm',
+      id = crypto.randomUUID();
     activeRec = r;
     recorder = r;
     clipAt = elapsed();
-    const at = clipAt,
-      id = crypto.randomUUID(),
-      name = clipName(r.mimeType || 'audio/webm', videoMode);
-    let bytes = 0;
     activeClips.add(id);
-    clipStore
-      .begin({
-        id,
-        user: auth.id,
-        cid,
-        interview: detail.id,
-        title: detail.title,
-        role: clipRole,
-        at: Math.max(0, Math.round(at * 10) / 10),
-        name,
-        mime: r.mimeType || 'audio/webm',
-        created: Date.now()
-      })
-      .catch(() => {
-        service.textContent = L(
-          'This device cannot keep a backup copy. Stay on this screen until the recording is saved.',
-          'Kifaa hiki hakiwezi kuweka nakala. Baki kwenye ukurasa huu hadi rekodi ihifadhiwe.'
-        );
-      });
+    let writes = clipStore.begin({
+      ...describe(id, 'sound', mime, clipAt),
+      recording: full.id,
+      name: clipName(mime, false)
+    });
+    let any = false;
     r.ondataavailable = e => {
-      if (e.data.size) {
-        parts.push(e.data);
-        clipStore.part(id, e.data).catch(() => {});
-        bytes += e.data.size;
-      }
-      if (bytes > 16 * 1024 * 1024 && r.state !== 'inactive') r.stop();
+      if (!e.data.size) return;
+      any = true;
+      writes = writes.then(() => clipStore.part(id, e.data));
     };
     finishedClip = new Promise(resolve => {
-      r.onstop = () => {
-        const mime = r.mimeType || parts[0]?.type || 'audio/webm';
-        if (parts.length)
-          enqueueClip(
-            new File(parts, name, {
-              type: mime
-            }),
-            at,
-            id
-          );
-        else activeClips.delete(id);
+      r.onstop = async () => {
         if (running && !ending && !paused) {
           try {
             openClip();
           } catch (e) {
-            ending = true;
-            running = false;
-            cleanup();
             saveState.textContent = e.message;
           }
         }
+        await writes.catch(() => {});
+        activeClips.delete(id);
+        if (any) sendClip(id);
+        else clipStore.remove(id).catch(() => {});
         resolve();
       };
     });
@@ -2964,6 +2620,7 @@ function focusedStudio(cid, detail, c, cap, answerForm, drawClips, initial, onRe
         pauseAt = performance.now();
         clearTimeout(cutTimer);
         if (activeRec?.state !== 'inactive') activeRec.stop();
+        if (full?.recorder.state === 'recording') full.recorder.pause();
         await finishedClip;
         liveSession?.finish();
         stream?.getTracks().forEach(t => (t.enabled = false));
@@ -2975,6 +2632,7 @@ function focusedStudio(cid, detail, c, cap, answerForm, drawClips, initial, onRe
         pauseTotal += performance.now() - pauseAt;
         paused = false;
         stream?.getTracks().forEach(t => (t.enabled = true));
+        if (full?.recorder.state === 'paused') full.recorder.resume();
         openClip();
         if (live && cap?.live_transcription_configured && !liveSession) live.studioStart().catch(() => {});
         showState('recording');
@@ -2988,15 +2646,13 @@ function focusedStudio(cid, detail, c, cap, answerForm, drawClips, initial, onRe
       toast(L('Marked at ', 'Alama imewekwa ') + clockText(elapsed()));
     }),
     retry = btn(L('Retry unsaved data', 'Jaribu kuhifadhi tena'), async () => {
-      for (const x of failed.splice(0)) enqueueClip(x.file, x.at, x.id);
-      await queue;
       for (const x of [...eventPending]) {
         try {
           await api(base + '/studio-events', 'POST', x);
           eventPending = eventPending.filter(e => e !== x);
         } catch (_) {}
       }
-      if (!failed.length && !eventPending.length) {
+      if (!eventPending.length) {
         retry.hidden = true;
         saveState.textContent = L('All queued data saved', 'Data zote zimehifadhiwa');
         if (!running) studioActive = null;
@@ -3026,8 +2682,23 @@ function focusedStudio(cid, detail, c, cap, answerForm, drawClips, initial, onRe
     try {
       clipRole = role.querySelector('select').value;
       const old = await api(base + '/studio-report');
-      if (failed.length || eventPending.length)
-        throw Error(L('Save queued data first', 'Hifadhi data zilizobaki kwanza'));
+      if (old.interview.transcript_state === 'confirmed')
+        throw Error(
+          L(
+            'The conversation is confirmed. Reopen it before recording more.',
+            'Mazungumzo yamethibitishwa. Yafungue tena kabla ya kurekodi zaidi.'
+          )
+        );
+      const free = await freeSpace();
+      if (!window.indexedDB || (free !== null && free < 200 * 1048576))
+        throw Error(
+          L(
+            'There is not enough space on this device to keep a recording.',
+            'Nafasi kwenye kifaa hiki haitoshi kuhifadhi rekodi.'
+          )
+        );
+      navigator.storage?.persist?.().catch(() => {});
+      if (eventPending.length) throw Error(L('Save queued data first', 'Hifadhi data zilizobaki kwanza'));
       baseTime = offset(old) + (old.events.length ? 1 : 0);
       stopPreview();
       video.srcObject = null;
@@ -3044,6 +2715,7 @@ function focusedStudio(cid, detail, c, cap, answerForm, drawClips, initial, onRe
       running = true;
       paused = false;
       ending = false;
+      unsent = 0;
       document.body?.classList.add('studio-recording');
       started = performance.now();
       pauseTotal = 0;
@@ -3058,6 +2730,7 @@ function focusedStudio(cid, detail, c, cap, answerForm, drawClips, initial, onRe
             activeRec.ondataavailable = null;
             activeRec.stop();
           }
+          if (full && full.recorder.state !== 'inactive') full.recorder.stop();
           activeClips.clear();
           cleanup();
         },
@@ -3076,7 +2749,7 @@ function focusedStudio(cid, detail, c, cap, answerForm, drawClips, initial, onRe
             .catch(() => {});
           capture?.getTracks().forEach(t => t.stop());
         },
-        hasUnsaved: () => failed.length || eventPending.length || running || ending
+        hasUnsaved: () => eventPending.length || running || ending
       };
       try {
         if (videoMode) {
@@ -3097,6 +2770,7 @@ function focusedStudio(cid, detail, c, cap, answerForm, drawClips, initial, onRe
           analyser.fftSize = 1024;
           ctx.createMediaStreamSource(stream).connect(analyser);
         }
+        openRecording();
         openClip();
         navigator.wakeLock
           ?.request('screen')
@@ -3127,11 +2801,15 @@ function focusedStudio(cid, detail, c, cap, answerForm, drawClips, initial, onRe
   }
   async function finish() {
     if (!running || ending) return;
+    const length = elapsed() - baseTime;
     ending = true;
     running = false;
     clearTimeout(cutTimer);
+    clearInterval(tickTimer);
+    saveState.textContent = L('Finishing the recording…', 'Inakamilisha rekodi…');
     if (activeRec && activeRec.state !== 'inactive') activeRec.stop();
     if (finishedClip) await finishedClip;
+    const kept = await full.close(length);
     if (liveSession) {
       liveSession.finish();
       const t = Date.now();
@@ -3149,7 +2827,7 @@ function focusedStudio(cid, detail, c, cap, answerForm, drawClips, initial, onRe
     advanced.hidden = false;
     start.hidden = false;
     setButton(start, videoMode ? 'video' : 'audio', L('New recording', 'Rekodi mpya'));
-    if (failed.length || eventPending.length) {
+    if (eventPending.length) {
       studioActive = {
         abort: () => {
           activeClips.clear();
@@ -3163,26 +2841,45 @@ function focusedStudio(cid, detail, c, cap, answerForm, drawClips, initial, onRe
       );
     }
     await refresh();
-    drawClips(await api(base));
+    saveState.textContent = '';
+    const saving = muted('');
     done.replaceChildren(
       h(
         'h2',
-        failed.length
-          ? L('Recording not sent yet', 'Rekodi bado haijatumwa')
-          : L('Recording saved', 'Rekodi imehifadhiwa')
+        full.broken
+          ? L('The end of the recording may be missing', 'Mwisho wa rekodi unaweza kukosekana')
+          : L('Recording saved on this device', 'Rekodi imehifadhiwa kwenye kifaa hiki')
       ),
       p(
-        clockText(elapsed()) +
+        clockText(length) +
+          (kept ? ' · ' + sizeText(kept.size) : '') +
           ' · ' +
-          (failed.length
+          (unsent
             ? L(
-                'It is safe on this device. Send it again when the network is back.',
-                'Ipo salama kwenye kifaa hiki. Itume tena mtandao ukirudi.'
+                'The sound has not reached the server. It is sent when the network is back and you open this interview.',
+                'Sauti haijafika kwenye server. Itatumwa mtandao ukirudi na ukifungua mahojiano haya.'
               )
             : L('Next, check who said what.', 'Hatua inayofuata: hakiki nani amesema nini.'))
-      )
+      ),
+      saving
     );
-    if (!failed.length) onRecorded?.();
+    // The phone app puts the file among the phone's own files at once.
+    if (kept && phoneFiles.ready())
+      saveToFiles(
+        kept,
+        n => (saving.textContent = L('Saving to the phone files… ', 'Inahifadhi kwenye mafaili ya simu… ') + n + '%')
+      )
+        .then(
+          place =>
+            (saving.textContent =
+              place === 'app'
+                ? L("Saved in the app's folder on this phone.", 'Ipo kwenye folda ya app kwenye simu hii.')
+                : L('Saved in Downloads, HUGO Interview.', 'Ipo kwenye Downloads, HUGO Interview.'))
+        )
+        .catch(e => (saving.textContent = e.message))
+        .finally(() => onRecorded?.(false));
+    await registerRecordings(detail.id).catch(() => {});
+    onRecorded?.(true);
   }
   refresh().catch(() => {});
   const words = live && cap.live_transcription_configured;
@@ -3247,6 +2944,7 @@ async function interviews() {
     return [
       hdr,
       waiting,
+      devicePanel(),
       readonly()
         ? needCase()
         : panel(
@@ -3285,7 +2983,7 @@ async function interviews() {
         )
       : empty(L('No interviews yet.', 'Hakuna mahojiano bado.'))
   );
-  if (!activeInterview || !inv.some(x => x.id === activeInterview)) return [hdr, waiting, ls];
+  if (!activeInterview || !inv.some(x => x.id === activeInterview)) return [hdr, waiting, ls, devicePanel()];
   const invId = activeInterview,
     base = '/cases/' + cid + '/interviews/' + invId;
   const [detail, suggestions, cap] = await Promise.all([
@@ -3355,20 +3053,17 @@ async function interviews() {
     );
   drawTurns(detail);
   drawSuggestions(suggestions);
-  const clipsList = box('stack');
-  function drawClips(current) {
-    clipsList.replaceChildren(
-      ...(current.recordings?.length
-        ? current.recordings.map(e =>
-            listItem(e.filename, e.recording_role, e.created_at.slice(0, 19), recordingActions(cid, e))
-          )
-        : [empty(L('No recordings linked to this interview.', 'Hakuna rekodi zilizounganishwa na mahojiano haya.'))])
-    );
-  }
-  drawClips(detail);
+  const older = detail.recordings || [];
+  const recordingsHere = devicePanel(invId, base);
+  registerRecordings(invId)
+    .then(n => n && recordingsHere.refresh())
+    .catch(() => {});
   const clips = box(
     'stack',
-    clipsList,
+    older.length
+      ? muted(L('Stored on the server by an earlier version', 'Zilizohifadhiwa kwenye server na toleo la zamani'))
+      : null,
+    older.map(e => listItem(e.filename, e.recording_role, e.created_at.slice(0, 19), recordingActions(cid, e))),
     c.media
       ? btn(L('Compare reference and answers', 'Linganisha rejea na majibu'), async () => {
           const r = await api(base + '/comparison');
@@ -3378,10 +3073,10 @@ async function interviews() {
               'stack',
               notice(r.notice),
               table(
-                [L('File', 'Faili'), L('Type', 'Aina'), 'dBFS', 'Hz', L('Seconds', 'Sekunde'), 'Δ dBFS', 'Δ Hz'],
+                [L('Start', 'Mwanzo'), L('Type', 'Aina'), 'dBFS', 'Hz', L('Seconds', 'Sekunde'), 'Δ dBFS', 'Δ Hz'],
                 r.clips.map(x => [
-                  x.filename,
-                  x.recording_role,
+                  clockText(x.at_seconds),
+                  x.recording_role === 'baseline' ? L('Reference', 'Rejea') : L('Interview', 'Mahojiano'),
                   x.rms_dbfs,
                   x.periodic_hz ?? '—',
                   x.decoded_seconds,
@@ -3443,8 +3138,10 @@ async function interviews() {
   const capture =
     readonly() || !c.media
       ? null
-      : focusedStudio(cid, detail, c, cap, answerForm, drawClips, suggestions, () => {
-          talk?.prepare().catch(e => toast(e.message, true));
+      : focusedStudio(cid, detail, c, cap, answerForm, suggestions, ended => {
+          recordingsHere.refresh().catch(() => {});
+          if (!ended) return;
+          talk?.refresh().catch(e => toast(e.message, true));
           talk?.scrollIntoView({ block: 'start', behavior: 'smooth' });
         });
   const people = capture ? participantsPanel(base, detail, cap, () => talk?.refresh()) : null;
@@ -3471,14 +3168,7 @@ async function interviews() {
   const extras = box(
     'session-extra',
     capture ? fold(L('Saved answers', 'Majibu yaliyohifadhiwa'), turnList) : null,
-    fold(
-      L('Interview recordings', 'Rekodi za mahojiano'),
-      box(
-        'stack',
-        clips,
-        btn(L('Review recording and audio features', 'Hakiki rekodi na vipimo vya sauti'), () => go('evidence'))
-      )
-    ),
+    fold(L('Sound measurements', 'Vipimo vya rekodi'), box('stack', clips)),
     fold(L('Other sessions', 'Vipindi vingine'), ls)
   );
   return box(
@@ -3487,6 +3177,7 @@ async function interviews() {
     people,
     capture,
     talk,
+    recordingsHere,
     capture ? null : fold(L('Manual interview notes', 'Maelezo ya mahojiano'), review),
     extras
   );

@@ -11,9 +11,9 @@ from . import enterprise as E
 from . import speakers, speech, statements, transcripts, storage as S, brain, knowledge, media, acoustics, vision, live_transcription, mobile_updates, interview as copilot
 ROOT=Path(__file__).parent
 PRODUCT='HUGO Interview Intelligence'
-VERSION='5.3.0'
+VERSION='5.4.0'
 # Raise this when the wording in static/terms.html changes; customers are asked to accept again.
-TERMS_VERSION='2026-12-24.3'
+TERMS_VERSION='2026-12-24.4'
 @asynccontextmanager
 async def lifespan(app):
     S.init()
@@ -271,7 +271,7 @@ def face_file(name:str):
     return FileResponse(path,media_type=FACE_TYPES.get(Path(name).suffix,'application/octet-stream'),headers={'Content-Encoding':'gzip'})
 @app.get('/assets/{name}')
 def assets(name:str):
-    if name not in ('app.js','conversation.js','camera.js','style.css','manifest.webmanifest','sw.js','icon.png','icon-512.png','live-pcm.js','public.css','public.js','terms.js'):
+    if name not in ('app.js','conversation.js','camera.js','device.js','style.css','manifest.webmanifest','sw.js','icon.png','icon-512.png','live-pcm.js','public.css','public.js','terms.js'):
         error(404,'Not found')
     return FileResponse(ROOT/'static'/name,headers={'Service-Worker-Allowed':'/'} if name=='sw.js' else {})
 @app.post('/api/auth/login')
@@ -491,17 +491,16 @@ def grant(cid:str,b:Consent,u=Depends(writer)):
         audit(d,u,'consent_changed',cid,b.scope+':'+str(b.granted))
     return {'scope':b.scope,'granted':b.granted}
 @app.post('/cases/{cid}/evidence',status_code=201)
-async def upload(cid:str,file:UploadFile=File(...),interview_id:str|None=None,recording_role:Literal['baseline','answer']='answer',u=Depends(writer)):
+async def upload(cid:str,file:UploadFile=File(...),interview_id:str|None=None,u=Depends(writer)):
+    if interview_id:
+        # Pages from before 5.4 sent whole interview recordings here. They stay on the device now.
+        error(409,'Refresh this page to continue / Onyesha upya ukurasa huu ili kuendelea')
     name=Path(file.filename or 'upload').name[:200]
     ext=Path(name).suffix.lower()
     if ext not in media.TYPES:
         error(415,'Unsupported file type / Aina hii ya faili haikubaliki')
     with S.db() as d:
         open_case(d,cid,u)
-        if interview_id:
-            get_interview(d,cid,interview_id,u)
-            if ext not in media.AUDIO and ext not in media.VIDEO:
-                error(422,'Interview recording must be audio or video')
         if media.media_type(ext) and not consent(d,cid,'media'):
             error(403,'Record media consent first')
     data=await file.read(media.LIMIT+1)
@@ -514,18 +513,10 @@ async def upload(cid:str,file:UploadFile=File(...),interview_id:str|None=None,re
     i=S.uid()
     with S.db() as d:
         open_case(d,cid,u)
-        if interview_id:
-            get_interview(d,cid,interview_id,u)
         if media.media_type(ext) and not consent(d,cid,'media'):
             error(403,'Media consent changed')
-        if interview_id:
-            again=d.one('SELECT e.id,e.filename,e.sha256,e.extraction FROM tia_evidence e JOIN interview_media m ON m.evidence_id=e.id WHERE m.interview_id=? AND e.sha256=?',(interview_id,S.digest(data)))
-            if again:
-                return again
         d.run('INSERT INTO tia_evidence(id,case_id,filename,content,sha256,created_at,mime,raw,status,extraction) VALUES(?,?,?,?,?,?,?,?,?,?)',(i,cid,name,S.encrypt(content),S.digest(data),S.now(),('video/webm' if ext=='.webm' and 'video' in content else media.TYPES[ext]),S.encrypt(data),'unverified',extraction))
         audit(d,u,'evidence_uploaded',i,cid)
-        if interview_id:
-            d.run('INSERT INTO interview_media(evidence_id,interview_id,recording_role) VALUES(?,?,?)',(i,interview_id,recording_role))
     return {'id':i,'filename':name,'sha256':S.digest(data),'extraction':extraction}
 @app.get('/cases/{cid}/evidence')
 def evidence(cid:str,u=Depends(user)):
@@ -672,6 +663,7 @@ def interview(cid:str,i:str,u=Depends(user)):
         r=get_interview(d,cid,i,u)
         r['turns']=interview_turns(d,i)
         r['recordings']=d.all('SELECT e.id,e.filename,e.mime,e.created_at,m.recording_role FROM interview_media m JOIN tia_evidence e ON e.id=m.evidence_id WHERE m.interview_id=? ORDER BY e.created_at,id',(i,)) if consent(d,cid,'media') else []
+        r['device_recordings']=device_recordings(d,i)
         r['participants']=participants(d,i)
         return r
 @app.post('/cases/{cid}/interviews/{i}/turns')
@@ -691,8 +683,8 @@ class ParticipantIn(Model):
 class ParticipantName(Model):
     name:str=Field(min_length=1,max_length=100)
 def participants(d,i):
-    rows=S.unseal('participants',d.all("SELECT id,name,role,intro_evidence_id,created_at FROM participants WHERE interview_id=? ORDER BY CASE role WHEN 'interviewee' THEN 1 ELSE 0 END,created_at,id",(i,)))
-    return [{**{k:r[k] for k in ('id','name','role')},'introduced':bool(r['intro_evidence_id'])} for r in rows]
+    rows=S.unseal('participants',d.all("SELECT id,name,role,introduced_at,voiceprint,created_at FROM participants WHERE interview_id=? ORDER BY CASE role WHEN 'interviewee' THEN 1 ELSE 0 END,created_at,id",(i,)))
+    return [{**{k:r[k] for k in ('id','name','role')},'introduced':bool(r['introduced_at']),'measured':bool(r['voiceprint'])} for r in rows]
 def add_participant(d,i,name,role):
     count=d.one('SELECT COUNT(*) AS n FROM participants WHERE interview_id=? AND role=?',(i,role))['n']
     if role=='interviewee' and count:
@@ -710,8 +702,6 @@ def participant(d,i,j):
 def not_confirmed(inv):
     if inv['transcript_state']=='confirmed':
         error(409,'The conversation is confirmed. Reopen it first. / Mazungumzo yamethibitishwa. Yafungue tena kwanza.')
-    if inv['transcript_state'] in ('queued','working'):
-        error(409,'The conversation is still being prepared / Mazungumzo bado yanaandaliwa')
 @app.post('/cases/{cid}/interviews/{i}/participants',status_code=201)
 def participant_add(cid:str,i:str,b:ParticipantIn,u=Depends(writer)):
     with S.db() as d:
@@ -736,13 +726,13 @@ def participant_remove(cid:str,i:str,j:str,u=Depends(writer)):
         return participants(d,i)
 @app.post('/cases/{cid}/interviews/{i}/participants/{j}/voice')
 async def participant_voice(cid:str,i:str,j:str,file:UploadFile=File(...),u=Depends(writer)):
-    """Keep the introduction as a recording of consent, and measure the voice from it on this server."""
+    """Measure the voice from a spoken introduction. The sound itself stays on the device that recorded it."""
     ext=Path(file.filename or '').suffix.lower()
     if ext not in media.AUDIO:
         error(415,'Audio recording required')
     with S.db() as d:
         not_confirmed(get_interview(d,cid,i,u,writing=True))
-        r=participant(d,i,j)
+        participant(d,i,j)
         if not consent(d,cid,'media'):
             error(403,'Record media consent first')
     if not speakers.ready():
@@ -761,15 +751,12 @@ async def participant_voice(cid:str,i:str,j:str,file:UploadFile=File(...),u=Depe
         error(422,str(e))
     except Exception:
         error(422,'The recording could not be read / Rekodi haikusomeka')
-    k=S.uid()
     with S.db() as d:
         not_confirmed(get_interview(d,cid,i,u,writing=True))
-        participant(d,i,j)
+        r=participant(d,i,j)
         if r['intro_evidence_id']:
             d.run('DELETE FROM tia_evidence WHERE id=? AND case_id=?',(r['intro_evidence_id'],cid))
-        d.run('INSERT INTO tia_evidence(id,case_id,filename,content,sha256,created_at,mime,raw,status,extraction) VALUES(?,?,?,?,?,?,?,?,?,?)',(k,cid,'introduction-'+k[:8]+ext,S.encrypt('Spoken introduction and consent'),S.digest(data),S.now(),media.TYPES[ext],S.encrypt(data),'unverified','media_metadata'))
-        d.run("INSERT INTO interview_media(evidence_id,interview_id,recording_role) VALUES(?,?,'intro')",(k,i))
-        d.run('UPDATE participants SET voiceprint=?,intro_evidence_id=? WHERE id=?',(transcripts.pack(voice),k,j))
+        d.run('UPDATE participants SET voiceprint=?,introduced_at=? WHERE id=?',(transcripts.pack(voice),S.now(),j))
         audit(d,u,'participant_introduced',j,i)
         return participants(d,i)
 
@@ -781,9 +768,68 @@ class UtteranceIn(Model):
     participant_id:str|None=Field(default=None,max_length=64)
     whole_voice:bool=False
 def transcript_view(d,inv):
+    clips=d.all('SELECT id,at_seconds,role,state,note,evidence_id FROM clips WHERE interview_id=? ORDER BY at_seconds,created_at',(inv['id'],))
+    for c in clips:
+        c['stored']=bool(c.pop('evidence_id'))
+    old=d.one("SELECT COUNT(*) AS n FROM interview_media m WHERE m.interview_id=? AND m.recording_role='answer' AND NOT EXISTS (SELECT 1 FROM clips c WHERE c.id=m.evidence_id)",(inv['id'],))['n']
     rows=transcripts.conversation(d,inv['id'])
-    clips=transcripts.recordings(d,inv['id'])
-    return {'state':inv['transcript_state'],'note':inv['transcript_note'],'participants':participants(d,inv['id']),'utterances':rows,'recordings':len(clips),'new_recordings':sum(not c['analysed'] for c in clips),'unwritten':sum(r['text_state']!='done' and not r['text'] for r in rows),'speakers_ready':speakers.ready(),'text_ready':speech.configured()}
+    for r in rows:
+        r['stored']=bool(r.pop('evidence_id'))
+    state='confirmed' if inv['transcript_state']=='confirmed' else 'working' if any(c['state']=='waiting' for c in clips) else 'ready' if clips else 'none'
+    return {'state':state,'participants':participants(d,inv['id']),'utterances':rows,'clips':clips,'waiting_on_server':old,'unwritten':sum(r['text_state']!='done' and not r['text'] for r in rows),'speakers_ready':speakers.ready(),'text_ready':speech.configured()}
+# The sound of an interview passes through here. See app/transcripts.py.
+@app.post('/cases/{cid}/interviews/{i}/sound/{clip}',status_code=202)
+async def interview_sound(cid:str,i:str,clip:str,file:UploadFile=File(...),at_seconds:float=0,role:Literal['answer','baseline']='answer',u=Depends(writer)):
+    limit('sound:'+u['id'],900,3600)
+    ext=Path(file.filename or '').suffix.lower()
+    if not re.fullmatch(r'[a-zA-Z0-9-]{16,80}',clip) or not 0<=at_seconds<=86400:
+        error(422,'Invalid recording details')
+    if ext not in media.AUDIO and ext not in media.VIDEO:
+        error(415,'Audio recording required')
+    if transcripts.busy():
+        error(503,'The server is busy. The recording is safe on this device. / Server ina kazi nyingi. Rekodi ipo salama kwenye kifaa hiki.')
+    data=await file.read(media.LIMIT+1)
+    if not data or len(data)>media.LIMIT:
+        error(413,'File must be at most 20 MB / Faili lisizidi MB 20')
+    with S.db() as d:
+        not_confirmed(get_interview(d,cid,i,u,writing=True))
+        if not consent(d,cid,'media'):
+            error(403,'Record media consent first')
+        r=d.one('SELECT interview_id,state FROM clips WHERE id=?',(clip,))
+        if r and r['interview_id']!=i:
+            error(409,'Recording identifier conflict')
+        if r and r['state']=='waiting':
+            return {'id':clip,'state':'waiting'}
+        if r:
+            d.run("UPDATE clips SET state='waiting',note='' WHERE id=?",(clip,))
+        else:
+            d.run("INSERT INTO clips(id,interview_id,at_seconds,role,state,created_at) VALUES(?,?,?,?,'waiting',?)",(clip,i,at_seconds,role,S.now()))
+            audit(d,u,'interview_sound_received',clip,i)
+    transcripts.enqueue(clip,ext,data)
+    return {'id':clip,'state':'waiting'}
+class DeviceRecording(Model):
+    name:str=Field(min_length=1,max_length=200)
+    mime:str=Field(pattern=r'^(audio|video)/[a-zA-Z0-9.+-]{1,60}$')
+    size:int=Field(ge=1,le=20_000_000_000)
+    seconds:float=Field(ge=0,le=86400,allow_inf_nan=False)
+    at_seconds:float=Field(default=0,ge=0,le=86400,allow_inf_nan=False)
+    sha256:str=Field(pattern=r'^[a-f0-9]{64}$')
+@app.put('/cases/{cid}/interviews/{i}/device-recordings/{j}')
+def device_recording(cid:str,i:str,j:str,b:DeviceRecording,u=Depends(writer)):
+    """Remember that a recording exists on somebody's device, and its fingerprint. The file is never sent here."""
+    if not re.fullmatch(r'[a-zA-Z0-9-]{16,80}',j):
+        error(422,'Invalid recording details')
+    with S.db() as d:
+        get_interview(d,cid,i,u,writing=True)
+        r=d.one('SELECT interview_id,sha256 FROM device_recordings WHERE id=?',(j,))
+        if r and (r['interview_id']!=i or r['sha256']!=b.sha256):
+            error(409,'A registered fingerprint cannot be changed / Alama iliyosajiliwa haibadilishwi')
+        if not r:
+            d.run('INSERT INTO device_recordings(id,interview_id,user_id,name,mime,size,seconds,at_seconds,sha256,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)',(j,i,u['id'],b.name,b.mime,b.size,b.seconds,b.at_seconds,b.sha256,S.now()))
+            audit(d,u,'device_recording_registered',j,b.sha256)
+        return device_recordings(d,i)
+def device_recordings(d,i):
+    return d.all('SELECT r.id,r.name,r.mime,r.size,r.seconds,r.at_seconds,r.sha256,r.created_at,u.username AS recorded_by FROM device_recordings r LEFT JOIN users u ON u.id=r.user_id WHERE r.interview_id=? ORDER BY r.created_at,r.id',(i,))
 @app.get('/cases/{cid}/interviews/{i}/transcript')
 def transcript_get(cid:str,i:str,u=Depends(user)):
     with S.db() as d:
@@ -791,35 +837,49 @@ def transcript_get(cid:str,i:str,u=Depends(user)):
         if not consent(d,cid,'media'):
             error(403,'Media consent required')
         return transcript_view(d,inv)
-@app.post('/cases/{cid}/interviews/{i}/transcript',status_code=202)
+@app.post('/cases/{cid}/interviews/{i}/transcript')
 def transcript_prepare(cid:str,i:str,b:PrepareIn,u=Depends(writer)):
-    limit('transcript:'+u['id'],30,3600)
+    """Start again from the sound, and take up recordings that earlier versions stored on the server."""
+    limit('transcript:'+u['id'],60,3600)
     with S.db() as d:
-        not_confirmed(get_interview(d,cid,i,u,writing=True))
+        inv=get_interview(d,cid,i,u,writing=True)
+        not_confirmed(inv)
         if not consent(d,cid,'media'):
             error(403,'Media consent required')
-        if not transcripts.recordings(d,i):
-            error(422,'No recordings yet / Hakuna rekodi bado')
         if b.again:
-            d.run('DELETE FROM utterances WHERE interview_id=?',(i,))
-            d.run('UPDATE interview_media SET analysed=0 WHERE interview_id=?',(i,))
+            if d.one("SELECT id FROM clips WHERE interview_id=? AND state='waiting'",(i,)):
+                error(409,'The conversation is still being prepared / Mazungumzo bado yanaandaliwa')
+            d.run('DELETE FROM spoken WHERE interview_id=?',(i,))
+            d.run("UPDATE clips SET state='needed',note='',separated=0 WHERE interview_id=? AND role='answer'",(i,))
+        at={}
+        for e in d.all("SELECT at_seconds,payload FROM studio_events WHERE interview_id=? AND kind='clip'",(i,)):
+            at[json.loads(S.decrypt(e['payload']))['evidence_id']]=e['at_seconds']
+        end=0
+        for m in d.all("SELECT m.evidence_id,m.recording_role,e.created_at FROM interview_media m JOIN tia_evidence e ON e.id=m.evidence_id WHERE m.interview_id=? AND m.recording_role<>'intro' AND NOT EXISTS (SELECT 1 FROM clips c WHERE c.id=m.evidence_id) ORDER BY e.created_at,e.id",(i,)):
+            end=at.get(m['evidence_id'],end+60)
+            d.run("INSERT INTO clips(id,interview_id,at_seconds,role,state,evidence_id,created_at) VALUES(?,?,?,?,'needed',?,?)",(m['evidence_id'],i,end,m['recording_role'],m['evidence_id'],m['created_at']))
+        held=[c['id'] for c in d.all("SELECT id FROM clips WHERE interview_id=? AND evidence_id IS NOT NULL AND state IN ('needed','failed')",(i,))]
+        for k in held:
+            d.run("UPDATE clips SET state='waiting',note='' WHERE id=?",(k,))
         audit(d,u,'transcript_prepared',i)
-    transcripts.enqueue(i)
-    return {'state':'queued'}
+        view=transcript_view(d,inv)
+    for k in held:
+        transcripts.enqueue(k)
+    return view
 @app.patch('/cases/{cid}/interviews/{i}/transcript/{j}')
 def transcript_edit(cid:str,i:str,j:str,b:UtteranceIn,u=Depends(writer)):
     with S.db() as d:
         inv=get_interview(d,cid,i,u,writing=True)
         not_confirmed(inv)
-        r=d.one('SELECT id,voice_key FROM utterances WHERE id=? AND interview_id=?',(j,i))
+        r=d.one('SELECT id,voice_key FROM spoken WHERE id=? AND interview_id=?',(j,i))
         if not r:
             error(404,'Part not found')
         if b.text is not None:
-            d.run("UPDATE utterances SET text=?,text_state='done',edited=1 WHERE id=?",(S.encrypt(b.text) if b.text else '',j))
+            d.run("UPDATE spoken SET text=?,text_state='done',edited=1 WHERE id=?",(S.encrypt(b.text) if b.text else '',j))
         if b.participant_id:
             participant(d,i,b.participant_id)
             where,args=('interview_id=? AND voice_key=?',(i,r['voice_key'])) if b.whole_voice else ('id=?',(j,))
-            d.run('UPDATE utterances SET participant_id=?,sure=1 WHERE '+where,(b.participant_id,*args))
+            d.run('UPDATE spoken SET participant_id=?,sure=1 WHERE '+where,(b.participant_id,*args))
         return transcript_view(d,inv)
 @app.post('/cases/{cid}/interviews/{i}/transcript/confirm')
 def transcript_confirm(cid:str,i:str,u=Depends(writer)):
@@ -830,6 +890,8 @@ def transcript_confirm(cid:str,i:str,u=Depends(writer)):
         person=next((p for p in participants(d,i) if p['role']=='interviewee'),None)
         if not person:
             error(422,'Add the interviewee first / Weka jina la mhojiwa kwanza')
+        if d.one("SELECT id FROM clips WHERE interview_id=? AND state='waiting'",(i,)):
+            error(409,'The conversation is still being prepared / Mazungumzo bado yanaandaliwa')
         rows=transcripts.conversation(d,i)
         if any(r['text'] and not r['participant_id'] for r in rows):
             error(422,'Choose who is speaking in every part / Chagua msemaji kwa kila sehemu')
@@ -843,12 +905,13 @@ def transcript_confirm(cid:str,i:str,u=Depends(writer)):
                 d.run("INSERT INTO turns(id,interview_id,question,answer,claim_id,created_at,origin) VALUES(?,?,?,?,?,?,'transcript')",(S.uid(),i,S.encrypt(question),S.encrypt(answer[k:k+5000]),c['id'],S.now()))
                 if not k:
                     for x in ids:
-                        d.run('UPDATE utterances SET claim_id=? WHERE id=?',(c['id'],x))
-        d.run("UPDATE interviews SET transcript_state='confirmed',transcript_note='' WHERE id=?",(i,))
-        # The measurements have done their job. The spoken introductions stay as the record of consent.
+                        d.run('UPDATE spoken SET claim_id=? WHERE id=?',(c['id'],x))
+        d.run("UPDATE interviews SET transcript_state='confirmed' WHERE id=?",(i,))
+        # The voice measurements have done their job.
         d.run("UPDATE participants SET voiceprint='' WHERE interview_id=?",(i,))
+        d.run("UPDATE spoken SET voice='' WHERE interview_id=?",(i,))
         audit(d,u,'transcript_confirmed',i,str(len(pairs)))
-        return transcript_view(d,{**inv,'transcript_state':'confirmed','transcript_note':''})
+        return transcript_view(d,{**inv,'transcript_state':'confirmed'})
 @app.post('/cases/{cid}/interviews/{i}/transcript/reopen')
 def transcript_reopen(cid:str,i:str,u=Depends(writer)):
     with S.db() as d:
@@ -861,16 +924,15 @@ def transcript_reopen(cid:str,i:str,u=Depends(writer)):
         for c in made:
             d.run('DELETE FROM turns WHERE interview_id=? AND claim_id=?',(i,c))
             d.run('DELETE FROM claims WHERE id=? AND case_id=?',(c,cid))
-        d.run('UPDATE utterances SET claim_id=NULL WHERE interview_id=?',(i,))
-        d.run("UPDATE interviews SET transcript_state='ready' WHERE id=?",(i,))
+        d.run('UPDATE spoken SET claim_id=NULL WHERE interview_id=?',(i,))
+        d.run("UPDATE interviews SET transcript_state='none' WHERE id=?",(i,))
         audit(d,u,'transcript_reopened',i)
-        return transcript_view(d,{**inv,'transcript_state':'ready'})
+        return transcript_view(d,{**inv,'transcript_state':'none'})
 class StudioEvent(Model):
     id:str=Field(pattern=r'^[a-zA-Z0-9-]{16,80}$')
-    kind:Literal['draft','mark','clip','signal_sample']
+    kind:Literal['draft','mark','signal_sample']
     at_seconds:float=Field(ge=0,le=86400,allow_inf_nan=False)
     text:str=Field(default='',max_length=5000)
-    evidence_id:str=Field(default='',max_length=80)
     measurements:dict[str,float]=Field(default_factory=dict,max_length=8)
 
 @app.post('/cases/{cid}/interviews/{i}/studio-events')
@@ -879,10 +941,6 @@ def studio_event(cid:str,i:str,b:StudioEvent,u=Depends(writer)):
     allowed={'dbfs','periodic_hz','frame_change','lip_open_ratio','eye_open_ratio','head_displacement','pose_displacement','face_movement','body_movement','blinks_per_minute'}
     if any(k not in allowed or not math.isfinite(v) or abs(v)>1000 for k,v in b.measurements.items()):
         error(422,'Invalid measurement')
-    if b.kind=='clip' and not b.evidence_id:
-        error(422,'Recording reference required')
-    if b.kind!='clip' and b.evidence_id:
-        error(422,'Recording reference only for clip')
     if b.kind!='signal_sample' and b.measurements:
         error(422,'Measurements only for signal samples')
     with S.db() as d:
@@ -891,14 +949,12 @@ def studio_event(cid:str,i:str,b:StudioEvent,u=Depends(writer)):
             error(403,'Recording consent required')
         if b.kind=='draft' and not consent(d,cid,'external_ai'):
             error(403,'External AI consent required / Ridhaa ya AI ya nje inahitajika')
-        if b.evidence_id and not d.one('SELECT evidence_id FROM interview_media WHERE interview_id=? AND evidence_id=?',(i,b.evidence_id)):
-            error(422,'Recording not linked to interview')
         existing=d.one('SELECT interview_id FROM studio_events WHERE id=?',(b.id,))
         if existing:
             if existing['interview_id']!=i:
                 error(409,'Event identifier conflict')
             return {'id':b.id}
-        d.run('INSERT INTO studio_events(id,interview_id,kind,at_seconds,payload,created_at) VALUES(?,?,?,?,?,?)',(b.id,i,b.kind,b.at_seconds,S.encrypt(json.dumps({'text':b.text,'evidence_id':b.evidence_id,'measurements':b.measurements})),S.now()))
+        d.run('INSERT INTO studio_events(id,interview_id,kind,at_seconds,payload,created_at) VALUES(?,?,?,?,?,?)',(b.id,i,b.kind,b.at_seconds,S.encrypt(json.dumps({'text':b.text,'measurements':b.measurements})),S.now()))
         return {'id':b.id}
 
 @app.get('/cases/{cid}/interviews/{i}/studio-report')
@@ -915,6 +971,7 @@ def studio_report(cid:str,i:str,u=Depends(user)):
         for e in events:
             e.update(json.loads(S.decrypt(e.pop('payload'))))
         recordings=d.all('SELECT e.id,e.filename,e.mime,e.created_at,m.recording_role FROM interview_media m JOIN tia_evidence e ON e.id=m.evidence_id WHERE m.interview_id=? ORDER BY e.created_at',(i,))
+        clips=d.all("SELECT id,at_seconds,evidence_id FROM clips WHERE interview_id=? ORDER BY at_seconds",(i,))
         evidence=d.all('SELECT id,filename,status FROM tia_evidence WHERE case_id=? ORDER BY created_at',(cid,))
         source_matches=[]
         # Exact normalized phrase matches are retrieval hints, not verification.
@@ -924,7 +981,7 @@ def studio_report(cid:str,i:str,u=Depends(user)):
                 phrase=brain.normalize(claim['text'])
                 if len(phrase)>=20 and phrase in content:
                     source_matches.append({'claim_id':claim['id'],'evidence_id':e['id'],'filename':e['filename'],'status':e['status']})
-        return {'participants':participants(d,i),'source_matches':source_matches[:100],'interview':inv,'turns':turns,'claims':[c for c in all_claims if c['id'] in relevant],'counts':{'supported':sum(c['review_status']=='supported' for c in own),'contradicted':sum(c['review_status']=='contradicted' for c in own),'unverified':sum(c['review_status']=='unverified' for c in own),'potential_conflicts':len(conflicts)},'conflicts':conflicts,'events':events,'recordings':recordings,'evidence':evidence,'notice':'Drafts and measurements are not evidence of deception; review original records and context.'}
+        return {'participants':participants(d,i),'source_matches':source_matches[:100],'interview':inv,'turns':turns,'claims':[c for c in all_claims if c['id'] in relevant],'counts':{'supported':sum(c['review_status']=='supported' for c in own),'contradicted':sum(c['review_status']=='contradicted' for c in own),'unverified':sum(c['review_status']=='unverified' for c in own),'potential_conflicts':len(conflicts)},'conflicts':conflicts,'events':events,'recordings':recordings,'device_recordings':device_recordings(d,i),'clips':clips,'evidence':evidence,'notice':'Drafts and measurements are not evidence of deception; review original records and context.'}
 
 @app.get('/cases/{cid}/interviews/{i}/studio-report.docx')
 def studio_docx(cid:str,i:str,u=Depends(user)):
@@ -964,6 +1021,8 @@ def studio_docx(cid:str,i:str,u=Depends(user)):
     doc.add_heading('Recordings and source documents',1)
     for e in r['evidence']:
         doc.add_paragraph(e['filename']+' — '+e['status']+' — '+e['id'])
+    for e in r['device_recordings']:
+        doc.add_paragraph(f"{e['name']} — kept on the device of {e['recorded_by'] or 'a removed user'} — {e['seconds']:.0f}s — SHA-256 {e['sha256']}")
     output=io.BytesIO()
     doc.save(output)
     return Response(output.getvalue(),media_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document',headers={'Content-Disposition':f'attachment; filename="interview-{i}.docx"'})
@@ -1096,13 +1155,9 @@ def compare_recordings(cid:str,i:str,u=Depends(user)):
         get_interview(d,cid,i,u)
         if not consent(d,cid,'media'):
             error(403,'Media consent required')
-        rows=d.all("SELECT m.recording_role,e.id,e.filename FROM interview_media m JOIN tia_evidence e ON e.id=m.evidence_id WHERE m.interview_id=? AND m.recording_role<>'intro' ORDER BY e.created_at",(i,))
         output=[]
-        for row in rows[:50]:
-            a=d.one("SELECT result FROM media_observations WHERE evidence_id=? AND kind='audio' ORDER BY created_at DESC LIMIT 1",(row['id'],))
-            if a:
-                f=json.loads(S.decrypt(a['result']))
-                output.append({**row,'rms_dbfs':f['rms_dbfs'],'periodic_hz':f['periodic_hz_median'],'decoded_seconds':f['decoded_seconds']})
+        for c in d.all("SELECT id,at_seconds,role,features FROM clips WHERE interview_id=? AND features<>'' ORDER BY at_seconds LIMIT 200",(i,)):
+            output.append({'id':c['id'],'at_seconds':c['at_seconds'],'recording_role':c['role'],**json.loads(S.decrypt(c['features']))})
         refs=[x for x in output if x['recording_role']=='baseline']
         if refs:
             reference=round(statistics.median(x['rms_dbfs'] for x in refs),1)
@@ -1567,7 +1622,7 @@ def commercial(u=Depends(admin)):
         (SELECT COUNT(*) FROM cases c WHERE c.organization_id=o.id) AS cases,
         (SELECT COUNT(*) FROM branches b WHERE b.organization_id=o.id) AS branches,
         (SELECT COUNT(*) FROM tia_analyses a JOIN cases c ON c.id=a.case_id WHERE c.organization_id=o.id) AS analyses,
-        (SELECT COUNT(*) FROM tia_evidence e JOIN cases c ON c.id=e.case_id WHERE c.organization_id=o.id AND (e.mime LIKE 'audio/%' OR e.mime LIKE 'video/%')) AS recordings,
+        (SELECT COUNT(*) FROM tia_evidence e JOIN cases c ON c.id=e.case_id WHERE c.organization_id=o.id AND (e.mime LIKE 'audio/%' OR e.mime LIKE 'video/%'))+(SELECT COUNT(*) FROM device_recordings r JOIN interviews n ON n.id=r.interview_id JOIN cases c ON c.id=n.case_id WHERE c.organization_id=o.id) AS recordings,
         (SELECT COUNT(*) FROM departments x WHERE x.organization_id=o.id) AS departments,
         (SELECT MAX(l.created_at) FROM tia_audit l JOIN users u ON u.id=l.actor WHERE u.organization_id=o.id AND l.action='login') AS last_activity,
         (SELECT MAX(p.paid_on) FROM commercial_payments p WHERE p.organization_id=o.id) AS last_paid,
