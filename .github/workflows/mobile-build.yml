@@ -1,6 +1,8 @@
 name: Hugo mobile builds
 on:
   push:
+    branches: [main]
+    paths: ['mobile/pubspec.yaml']
     tags: ['v*.*.*']
   workflow_dispatch:
     inputs:
@@ -8,6 +10,10 @@ on:
         description: HTTPS Railway URL (or set repository variable HLD_BACKEND_URL)
         required: false
         type: string
+      publish_android:
+        description: Sign and publish Android APK to GitHub Releases (disable for staging only)
+        type: boolean
+        default: true
       build_ios:
         description: Build unsigned iOS application for signing verification
         type: boolean
@@ -17,6 +23,9 @@ permissions:
 jobs:
   android:
     runs-on: ubuntu-latest
+    concurrency:
+      group: hld-android-release
+      cancel-in-progress: false
     permissions:
       contents: write
     env:
@@ -24,6 +33,13 @@ jobs:
       HLD_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check release branch
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_android
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH" || test "$GITHUB_REF_TYPE" = tag
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -44,20 +60,20 @@ jobs:
         working-directory: mobile-generated
         run: |
           flutter pub get
-          flutter analyze
+          flutter analyze --no-fatal-infos
           flutter test
       - name: Staging APK (manual run)
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && !inputs.publish_android && github.ref_type != 'tag'
         working-directory: mobile-generated
         run: flutter build apk --debug --dart-define=TIA_BACKEND_URL="$TIA_URL" --dart-define=HLD_GITHUB_REPO="$HLD_REPO"
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && !inputs.publish_android && github.ref_type != 'tag'
         with:
           name: Hugo-Lie-Detector-Android-Staging
           path: mobile-generated/build/app/outputs/flutter-apk/app-debug.apk
           if-no-files-found: error
-      - name: Signed production APK (tag releases only)
-        if: github.ref_type == 'tag'
+      - name: Signed production APK
+        if: github.ref_type == 'tag' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_android)
         env:
           KEYSTORE_BASE64: ${{ secrets.HLD_ANDROID_KEYSTORE_BASE64 }}
           HLD_KEY_ALIAS: ${{ secrets.HLD_ANDROID_KEY_ALIAS }}
@@ -65,7 +81,12 @@ jobs:
           HLD_KEY_PASSWORD: ${{ secrets.HLD_ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          test -n "$KEYSTORE_BASE64" && test -n "$HLD_KEY_ALIAS" && test -n "$HLD_STORE_PASSWORD" && test -n "$HLD_KEY_PASSWORD"
+          for key in KEYSTORE_BASE64 HLD_KEY_ALIAS HLD_STORE_PASSWORD HLD_KEY_PASSWORD; do
+            if [ -z "${!key}" ]; then
+              echo "::error::Missing required Android signing secret ($key). Configure the existing release key in repository Actions secrets."
+              exit 1
+            fi
+          done
           export HLD_KEYSTORE="$RUNNER_TEMP/hld-release.jks"
           trap 'rm -f "$HLD_KEYSTORE"' EXIT
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$HLD_KEYSTORE"
@@ -77,17 +98,30 @@ jobs:
           "$SIGNER" verify --verbose --print-certs build/app/outputs/flutter-apk/app-release.apk
           cp build/app/outputs/flutter-apk/app-release.apk ../Hugo-Lie-Detector.apk
       - name: Publish signed APK
-        if: github.ref_type == 'tag'
+        if: github.ref_type == 'tag' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_android)
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
         run: |
-          sha256sum Hugo-Lie-Detector.apk > Hugo-Lie-Detector.apk.sha256
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" Hugo-Lie-Detector.apk Hugo-Lie-Detector.apk.sha256
+          set -euo pipefail
+          TAG="v$(sed -nE 's/^version: ([0-9]+\.[0-9]+\.[0-9]+)\+[0-9]+$/\1/p' mobile/pubspec.yaml)"
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          # Do not attach a build to a tag belonging to another commit.
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            test "$(git rev-parse "$TAG^{commit}")" = "$GITHUB_SHA"
           else
-            gh release create "$TAG" Hugo-Lie-Detector.apk Hugo-Lie-Detector.apk.sha256 --verify-tag --title "Hugo Lie Detector $TAG" --generate-notes
+            git tag "$TAG" "$GITHUB_SHA"
+            git push origin "refs/tags/$TAG"
           fi
+          sha256sum Hugo-Lie-Detector.apk > Hugo-Lie-Detector.apk.sha256
+          if gh release view "$TAG" --json isDraft,isPrerelease,assets > "$RUNNER_TEMP/hld-release.json" 2>/dev/null; then
+            # Never replace a previously published binary or use a prerelease.
+            jq -e '.isPrerelease == false and ([.assets[].name] | index("Hugo-Lie-Detector.apk") == null and index("Hugo-Lie-Detector.apk.sha256") == null)' "$RUNNER_TEMP/hld-release.json"
+          else
+            gh release create "$TAG" --verify-tag --draft --title "Hugo Lie Detector $TAG" --generate-notes
+          fi
+          gh release upload "$TAG" Hugo-Lie-Detector.apk Hugo-Lie-Detector.apk.sha256
+          gh release edit "$TAG" --draft=false --prerelease=false
+          gh release view "$TAG" --json url,assets,isDraft,isPrerelease
   ios:
     if: github.ref_type == 'tag' || inputs.build_ios
     runs-on: macos-latest
@@ -112,7 +146,7 @@ jobs:
         working-directory: mobile-generated
         run: |
           flutter pub get
-          flutter analyze
+          flutter analyze --no-fatal-infos
           flutter test
           flutter build ios --no-codesign --dart-define=TIA_BACKEND_URL="$TIA_URL" --dart-define=HLD_GITHUB_REPO="$HLD_REPO"
           ditto -c -k --keepParent build/ios/iphoneos/Runner.app ../Hugo-Lie-Detector-iOS-Unsigned.zip

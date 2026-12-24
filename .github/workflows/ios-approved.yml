@@ -1,0 +1,30 @@
+name: Announce approved iOS release
+on:
+  workflow_dispatch:
+    inputs:
+      version_tag:
+        description: Existing release tag e.g. v3.3.0 (only after availability in App Store or TestFlight)
+        required: true
+        type: string
+      confirmed:
+        description: I confirmed this exact version is available to intended users in Apple distribution
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: write
+jobs:
+  announce:
+    if: inputs.confirmed
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.version_tag }}
+    steps:
+      - run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release view "$TAG" --json isDraft,isPrerelease | jq -e '.isDraft == false and .isPrerelease == false'
+          printf 'Apple distribution manually confirmed for %s\n' "$TAG" > ios-approved.txt
+          gh release upload "$TAG" ios-approved.txt

@@ -1,0 +1,86 @@
+name: iOS signed IPA and optional TestFlight upload
+on:
+  workflow_dispatch:
+    inputs:
+      upload_testflight:
+        description: Upload signed IPA to App Store Connect (distribution still requires Apple processing)
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  ipa:
+    runs-on: macos-latest
+    env:
+      TIA_URL: ${{ vars.HLD_BACKEND_URL || 'https://ditect.hugotech.co.tz' }}
+      HLD_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Generate Flutter project
+        run: |
+          python -m pip install Pillow
+          python mobile/validate_build.py
+          flutter create --platforms ios --org tz.co.hugotech --project-name truth_intelligence_ai mobile-generated
+          python mobile/prepare.py mobile-generated
+      - name: Install signing certificate and profile, build IPA
+        env:
+          CERT_BASE64: ${{ secrets.HLD_IOS_CERT_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.HLD_IOS_CERT_PASSWORD }}
+          PROFILE_BASE64: ${{ secrets.HLD_IOS_PROFILE_BASE64 }}
+          HLD_APPLE_TEAM_ID: ${{ secrets.HLD_APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          test -n "$CERT_BASE64" && test -n "$PROFILE_BASE64" && test -n "$HLD_APPLE_TEAM_ID"
+          CERT="$RUNNER_TEMP/hld.p12"
+          PROFILE="$RUNNER_TEMP/hld.mobileprovision"
+          DECODED="$RUNNER_TEMP/hld-profile.plist"
+          KEYCHAIN="$RUNNER_TEMP/hld-signing.keychain-db"
+          KEYCHAIN_PASSWORD=$(openssl rand -hex 32)
+          printf '%s' "$CERT_BASE64" | base64 -D > "$CERT"
+          printf '%s' "$PROFILE_BASE64" | base64 -D > "$PROFILE"
+          security cms -D -i "$PROFILE" > "$DECODED"
+          UUID=$(/usr/libexec/PlistBuddy -c 'Print UUID' "$DECODED")
+          PROFILES="$HOME/Library/MobileDevice/Provisioning Profiles"
+          NEW_PROFILES="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+          mkdir -p "$PROFILES" "$NEW_PROFILES"
+          trap 'security delete-keychain "$KEYCHAIN" || true; rm -f "$CERT" "$PROFILE" "$DECODED" "$PROFILES/$UUID.mobileprovision" "$NEW_PROFILES/$UUID.mobileprovision"' EXIT
+          cp "$PROFILE" "$PROFILES/$UUID.mobileprovision"
+          cp "$PROFILE" "$NEW_PROFILES/$UUID.mobileprovision"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$CERT" -P "$CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+          python mobile/ios_signing.py mobile-generated "$DECODED"
+          cd mobile-generated
+          flutter pub get
+          flutter analyze --no-fatal-infos
+          flutter test
+          flutter build ipa --release --export-options-plist=ExportOptions.plist --dart-define=TIA_BACKEND_URL="$TIA_URL" --dart-define=HLD_GITHUB_REPO="$HLD_REPO"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Hugo-Lie-Detector-Signed-iOS
+          path: mobile-generated/build/ios/ipa/*.ipa
+          if-no-files-found: error
+      - name: Upload to App Store Connect
+        if: inputs.upload_testflight
+        env:
+          ASC_KEY_ID: ${{ secrets.HLD_ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.HLD_ASC_ISSUER_ID }}
+          ASC_KEY_BASE64: ${{ secrets.HLD_ASC_KEY_BASE64 }}
+        run: |
+          set -euo pipefail
+          test -n "$ASC_KEY_ID" && test -n "$ASC_ISSUER_ID" && test -n "$ASC_KEY_BASE64"
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          KEY="$HOME/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8"
+          trap 'rm -f "$KEY"' EXIT
+          printf '%s' "$ASC_KEY_BASE64" | base64 -D > "$KEY"
+          chmod 600 "$KEY"
+          xcrun altool --upload-app --type ios -f mobile-generated/build/ios/ipa/*.ipa --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
