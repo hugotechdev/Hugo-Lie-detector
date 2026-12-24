@@ -136,18 +136,22 @@ def seal_existing(d):
             for r in rows:
                 d.run(f'UPDATE {table} SET {col}=? WHERE id=?',(encrypt(r['v']),r['id']))
 def bring_conversations(d):
-    """Version 5.3.0 tied each spoken part to a recording on the server. Move those parts to the clips they belong to."""
+    """Version 5.3.0 tied each spoken part to a recording on the server. Copy those parts to the clips they belong to.
+    The old table is kept under another name, so nothing is lost if this version has to be taken back."""
     if not d.cols('utterances'):
         return
     at={}
     for e in d.all("SELECT payload,at_seconds FROM studio_events WHERE kind='clip'"):
         at[json.loads(decrypt(e['payload'])).get('evidence_id')]=e['at_seconds']
-    for m in d.all('SELECT m.evidence_id,m.interview_id,e.created_at,(SELECT MIN(clip_at) FROM utterances u WHERE u.evidence_id=m.evidence_id) AS clip_at FROM interview_media m JOIN tia_evidence e ON e.id=m.evidence_id WHERE m.analysed=1'):
+    for m in d.all('SELECT m.evidence_id,m.interview_id,e.created_at,(SELECT MIN(clip_at) FROM utterances u WHERE u.evidence_id=m.evidence_id) AS clip_at FROM interview_media m JOIN tia_evidence e ON e.id=m.evidence_id WHERE m.analysed=1 AND NOT EXISTS (SELECT 1 FROM clips c WHERE c.id=m.evidence_id)'):
         d.run("INSERT INTO clips(id,interview_id,at_seconds,state,separated,evidence_id,created_at) VALUES(?,?,?,'done',1,?,?)",(m['evidence_id'],m['interview_id'],m['clip_at'] if m['clip_at'] is not None else at.get(m['evidence_id'],0),m['evidence_id'],m['created_at']))
-    d.run('INSERT INTO spoken(id,interview_id,clip_id,start_s,end_s,voice_key,participant_id,sure,text,text_state,edited,claim_id,created_at) SELECT id,interview_id,evidence_id,start_s,end_s,voice_key,participant_id,sure,text,text_state,edited,claim_id,created_at FROM utterances')
+    d.run('INSERT INTO spoken(id,interview_id,clip_id,start_s,end_s,voice_key,participant_id,sure,text,text_state,edited,claim_id,created_at) SELECT id,interview_id,evidence_id,start_s,end_s,voice_key,participant_id,sure,text,text_state,edited,claim_id,created_at FROM utterances u WHERE NOT EXISTS (SELECT 1 FROM spoken s WHERE s.id=u.id)')
     d.run("UPDATE participants SET introduced_at=created_at WHERE intro_evidence_id IS NOT NULL AND introduced_at=''")
     d.run("UPDATE interviews SET transcript_state='none',transcript_note='' WHERE transcript_state<>'confirmed'")
-    d.run('DROP TABLE utterances')
+    n=1
+    while d.cols(f'utterances_before_54_{n}'):
+        n+=1
+    d.run(f'ALTER TABLE utterances RENAME TO utterances_before_54_{n}')
 def init():
     with db() as d:
         for sql in SCHEMA:
